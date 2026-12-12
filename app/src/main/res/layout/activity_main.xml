@@ -47,11 +47,35 @@
                 android:text="" />
         </ScrollView>
 
-        <Button
-            android:id="@+id/retake"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="重拍" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <Switch
+                android:id="@+id/speech"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingEnd="12dp"
+                android:text="语音"
+                android:textColor="#FFFFFF" />
+
+            <Switch
+                android:id="@+id/continuous"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:paddingEnd="12dp"
+                android:text="连续"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/retake"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="重拍" />
+        </LinearLayout>
     </LinearLayout>
 
 </FrameLayout>

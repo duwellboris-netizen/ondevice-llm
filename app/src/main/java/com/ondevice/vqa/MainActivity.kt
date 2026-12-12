@@ -7,9 +7,11 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.os.Bundle
 import android.os.SystemClock
+import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.widget.Button
 import android.widget.ImageView
+import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,10 +44,17 @@ class MainActivity : ComponentActivity() {
     private lateinit var answerView: TextView
     private lateinit var retakeButton: Button
     private lateinit var snapshotView: ImageView
+    private lateinit var continuousSwitch: Switch
+    private lateinit var speechSwitch: Switch
 
     private var imageCapture: ImageCapture? = null
     private var lastCapturedAt = ""
     private var busy = false
+    private var continuous = false
+    private var speechEnabled = false
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var snapshotBitmap: Bitmap? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val engine: VisionEngine by lazy { HttpVisionEngine(BuildConfig.ENGINE_URL) }
 
@@ -64,9 +73,18 @@ class MainActivity : ComponentActivity() {
         answerView = findViewById(R.id.answer)
         retakeButton = findViewById(R.id.retake)
         snapshotView = findViewById(R.id.snapshot)
+        continuousSwitch = findViewById(R.id.continuous)
+        speechSwitch = findViewById(R.id.speech)
 
         retakeButton.setOnClickListener { captureAndAsk() }
+        speechSwitch.setOnCheckedChangeListener { _, on -> speechEnabled = on }
+        continuousSwitch.setOnCheckedChangeListener { _, on ->
+            continuous = on
+            if (on && !busy) captureAndAsk() else if (!on) statusView.text = "连续模式已停"
+        }
         statusView.text = "引擎: ${BuildConfig.ENGINE_URL}"
+
+        initTts()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             == PackageManager.PERMISSION_GRANTED
@@ -102,7 +120,6 @@ class MainActivity : ComponentActivity() {
         if (busy) return
         busy = true
         statusView.text = "拍摄中…"
-        answerView.text = ""
 
         capture.takePicture(ioExecutor, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
@@ -129,6 +146,8 @@ class MainActivity : ComponentActivity() {
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.let {
             snapshotView.setImageBitmap(it)
             snapshotView.visibility = ImageView.VISIBLE
+            snapshotBitmap?.recycle()
+            snapshotBitmap = it
         }
         statusView.text = "拍摄于 $capturedAt · 推理中 (${jpeg.size / 1024} KB)"
         val started = SystemClock.elapsedRealtime()
@@ -140,7 +159,10 @@ class MainActivity : ComponentActivity() {
                 engine.describe(jpeg, PROMPT, object : VisionEngine.Listener {
                     override fun onFirstToken() {
                         ttft = SystemClock.elapsedRealtime() - started
-                        runOnUiThread { statusView.text = "首字 ${ttft}ms，生成中…" }
+                        runOnUiThread {
+                            statusView.text = "拍摄于 $lastCapturedAt · 首字 ${ttft}ms，生成中…"
+                            answerView.text = ""
+                        }
                     }
 
                     override fun onDelta(text: String) {
@@ -150,10 +172,14 @@ class MainActivity : ComponentActivity() {
                 })
                 val total = SystemClock.elapsedRealtime() - started
                 logMetric("ok ttft=$ttft total=$total chars=${answer.length}")
+                if (speechEnabled && ttsReady) {
+                    tts?.speak(answer.toString(), TextToSpeech.QUEUE_FLUSH, null, "vqa")
+                }
                 Log.i(TAG, "done ttft=${ttft} total=${total} chars=${answer.length}")
                 runOnUiThread {
                     statusView.text = "拍摄于 $lastCapturedAt · 首字 ${ttft}ms | 总 ${total}ms | ${answer.length} 字"
                     busy = false
+                    scheduleNext()
                 }
             } catch (e: Exception) {
                 val total = SystemClock.elapsedRealtime() - started
@@ -162,9 +188,34 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     statusView.text = "引擎错误(${total}ms): ${e.message}"
                     busy = false
+                    scheduleNext()
                 }
             }
         }
+    }
+
+    /** 系统 TTS（离线中文）；不可用时静默降级，不影响文字回答 */
+    private fun initTts() {
+        tts = TextToSpeech(this) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS
+            if (ttsReady) {
+                val r = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)
+                if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    ttsReady = false
+                    Log.w(TAG, "TTS 中文不可用: $r")
+                }
+            } else {
+                Log.w(TAG, "TTS 初始化失败: $status")
+            }
+        }
+    }
+
+    /** 连续模式：上一帧完成后隔一小段时间再拍，避免请求排队 */
+    private fun scheduleNext() {
+        if (!continuous) return
+        previewView.postDelayed({
+            if (continuous && !busy) captureAndAsk()
+        }, NEXT_FRAME_DELAY_MS)
     }
 
     /** 指标追加到 App 外部目录，便于 adb pull 统计 */
@@ -206,11 +257,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        continuous = false
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
         ioExecutor.shutdown()
     }
 
     companion object {
         private const val TAG = "VQA"
         private const val PROMPT = "请用中文简短描述你看到的内容，1 到 2 句话。"
+        private const val NEXT_FRAME_DELAY_MS = 1500L
     }
 }
