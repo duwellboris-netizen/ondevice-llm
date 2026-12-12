@@ -1,0 +1,154 @@
+
+==============================================
+实验 01 单图 VQA 冒烟 | 模式: compare | Sun Dec  6 16:55:00 CST 2026
+模型: Qwen2.5-VL-3B-Instruct Q4_K_M + mmproj Q8_0
+图片: test_scene.png (800x600 合成几何图)
+提示词: 请用中文描述这张图片：有哪些形状、颜色、位置和文字？
+==============================================
+===== [CPU] llama-mtmd-cli 单图 =====
+----- [CPU] exit=0 墙钟=95755ms 峰值RSS=6888MB -----
+0.00.609.475 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+0.08.374.130 I cmn          init: llama threadpool init, n_threads = 4
+0.09.370.667 W load_hparams: Qwen-VL models require at minimum 1024 image tokens to function correctly on grounding tasks
+0.09.370.689 W load_hparams: if you encounter problems with accuracy, try adding --image-min-tokens 1024
+0.09.370.690 W load_hparams: more info: https://github.com/ggml-org/llama.cpp/issues/16842
+
+0.11.966.258 I mtmd_cli_context: chat template example:
+<|im_start|>system
+You are a helpful assistant<|im_end|>
+<|im_start|>user
+Hello<|im_end|>
+<|im_start|>assistant
+Hi there<|im_end|>
+<|im_start|>user
+How are you?<|im_end|>
+<|im_start|>assistant
+
+0.11.966.283 I main: loading model: /data/data/com.termux/files/home/models/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf
+0.11.966.553 W WARN: This is an experimental CLI for testing multimodal capability.
+0.11.966.562 W       For normal use cases, please use the standard llama-cli
+0.12.231.964 I encoding mtmd batch, n_chunks = 1 (done = 1, total = 3)
+1.04.264.518 I mtmd batch encoding done in 52033 ms
+
+这张图片展示了一个简单的图形和文字。图片的背景是浅蓝色的天空，天空中有一个黄色的圆形，代表太阳。在图片的下方，有一片绿色的地面。图片的中间部分，有一个蓝色的三角形和一个红色的矩形，这两个形状紧密地靠在一起。图片的底部有一行黑色的文字，写着“ON-DEVICE VLM TEST”。
+
+
+
+===== [GPU] llama-mtmd-cli 单图 (ngl=99, ub=128) =====
+
+==============================================
+实验 01 单图 VQA 冒烟 | 模式: cpu | Sun Dec  6 17:03:29 CST 2026
+模型: Qwen2.5-VL-3B-Instruct Q4_K_M + mmproj Q8_0
+图片: test_scene.png (800x600 合成几何图)
+提示词: 请用中文描述这张图片：有哪些形状、颜色、位置和文字？
+==============================================
+===== [CPU] llama-mtmd-cli 单图 =====
+----- [CPU] exit=0 墙钟=91920ms 峰值RSS=4922MB -----
+0.00.420.351 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+0.03.384.054 I cmn          init: llama threadpool init, n_threads = 4
+0.03.625.497 W load_hparams: Qwen-VL models require at minimum 1024 image tokens to function correctly on grounding tasks
+0.03.625.515 W load_hparams: if you encounter problems with accuracy, try adding --image-min-tokens 1024
+0.03.625.516 W load_hparams: more info: https://github.com/ggml-org/llama.cpp/issues/16842
+
+0.04.769.964 I mtmd_cli_context: chat template example:
+<|im_start|>system
+You are a helpful assistant<|im_end|>
+<|im_start|>user
+Hello<|im_end|>
+<|im_start|>assistant
+Hi there<|im_end|>
+<|im_start|>user
+How are you?<|im_end|>
+<|im_start|>assistant
+
+0.04.769.979 I main: loading model: /data/data/com.termux/files/home/models/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf
+0.04.770.025 W WARN: This is an experimental CLI for testing multimodal capability.
+0.04.770.025 W       For normal use cases, please use the standard llama-cli
+0.04.944.923 I encoding mtmd batch, n_chunks = 1 (done = 1, total = 3)
+0.54.386.211 I mtmd batch encoding done in 49441 ms
+
+这张图片展示了一个简单的图形和文字。图片的背景是浅蓝色的天空，天空中有一个黄色的圆形，代表太阳。在图片的中间，有一个蓝色的三角形和一个红色的矩形，这两个形状并排在一起。图片的底部是绿色的草地，上面用黑色文字写着“ON-DEVICE VLM TEST”。
+
+
+--- 结束 ---
+
+==============================================
+实验 01 单图 VQA 冒烟 | 模式: gpu | Sun Dec  6 17:05:38 CST 2026
+模型: Qwen2.5-VL-3B-Instruct Q4_K_M + mmproj Q8_0
+图片: test_scene.png (800x600 合成几何图)
+提示词: 请用中文描述这张图片：有哪些形状、颜色、位置和文字？
+==============================================
+===== [GPU] llama-mtmd-cli 单图 (ngl=99, ub=128) =====
+----- [GPU] exit=0 墙钟=86202ms 峰值RSS=2038MB -----
+0.00.536.416 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+0.01.925.937 I cmn          init: llama threadpool init, n_threads = 4
+0.03.199.821 W load_hparams: Qwen-VL models require at minimum 1024 image tokens to function correctly on grounding tasks
+0.03.199.840 W load_hparams: if you encounter problems with accuracy, try adding --image-min-tokens 1024
+0.03.199.841 W load_hparams: more info: https://github.com/ggml-org/llama.cpp/issues/16842
+
+0.04.844.895 W warmup: *****************************************************************
+0.04.844.916 W warmup: WARNING: flash attention not supported by Vulkan0, memory usage will increase
+0.04.844.918 W warmup: op params: 
+0.04.844.921 W warmup:    dst: type = f32, ne = [80 16 8464 1], nb = [4 320 5120 43335680]
+0.04.844.923 W warmup:   src0: type = f32, ne = [80 8464 16 1], nb = [4 5120 320 43335680]
+0.04.844.926 W warmup:   src1: type = f16, ne = [80 8464 16 1], nb = [2 160 1354240 21667840]
+0.04.844.927 W warmup:   src2: type = f16, ne = [80 8464 16 1], nb = [2 160 1354240 21667840]
+0.04.844.928 W warmup: please report this on github as an issue
+0.04.844.929 W warmup: *****************************************************************
+0.04.848.555 W warmup: *****************************************************************
+0.04.848.571 W warmup: WARNING: the mmproj graph uses unsupported operators by the backend
+0.04.848.573 W warmup:          the performance will be suboptimal                      
+0.04.848.574 W warmup:          list of unsupported ops (backend=Vulkan0):
+0.04.848.577 W warmup:         SOFT_MAX: type = f32, ne = [8464 8464 16 1]
+0.04.848.578 W warmup:             CONT: type = f32, ne = [8464 80 16 1]
+0.04.848.579 W warmup:          PERMUTE: type = f32, ne = [80 8464 16 1]
+0.04.848.580 W warmup:             ROPE: type = f32, ne = [80 16 8464 1]
+0.04.848.581 W warmup:          RESHAPE: type = f32, ne = [80 16 8464 1]
+0.04.848.582 W warmup:          RESHAPE: type = f32, ne = [80 16 8464 1]
+0.04.848.583 W warmup:          MUL_MAT: type = f32, ne = [1280 8464 1 1]
+0.04.848.584 W warmup:          MUL_MAT: type = f32, ne = [1280 8464 1 1]
+0.04.848.585 W warmup:         RMS_NORM: type = f32, ne = [1280 8464 1 1]
+0.04.848.586 W warmup:              ADD: type = f32, ne = [1280 8464 1 1]
+0.04.848.587 W warmup:              GLU: type = f32, ne = [3420 8464 1 1]
+0.04.848.588 W warmup:          MUL_MAT: type = f32, ne = [3420 8464 1 1]
+0.04.848.589 W warmup:          MUL_MAT: type = f32, ne = [3420 8464 1 1]
+0.04.848.590 W warmup:         RMS_NORM: type = f32, ne = [1280 8464 1 1]
+0.04.848.590 W warmup:             CONT: type = f32, ne = [1280 8464 1 1]
+0.04.848.592 W warmup:          MUL_MAT: type = f32, ne = [80 8464 16 1]
+0.04.848.592 W warmup:          MUL_MAT: type = f32, ne = [8464 8464 16 1]
+0.04.848.593 W warmup:          PERMUTE: type = f32, ne = [8464 80 16 1]
+0.04.848.594 W warmup:          PERMUTE: type = f32, ne = [80 8464 16 1]
+0.04.848.595 W warmup:             ROPE: type = f32, ne = [80 16 8464 1]
+0.04.848.595 W warmup:          RESHAPE: type = f32, ne = [80 16 8464 1]
+0.04.848.596 W warmup:              ADD: type = f32, ne = [1280 8464 1 1]
+0.04.848.597 W warmup:              ADD: type = f32, ne = [1280 8464 1 1]
+0.04.848.598 W warmup:              MUL: type = f32, ne = [1280 8464 1 1]
+0.04.848.599 W warmup:              ADD: type = f32, ne = [1280 8464 1 1]
+0.04.848.600 W warmup:          MUL_MAT: type = f32, ne = [1280 8464 1 1]
+0.04.848.601 W warmup:              ADD: type = f32, ne = [3420 8464 1 1]
+0.04.848.601 W warmup:              ADD: type = f32, ne = [3420 8464 1 1]
+0.04.848.602 W warmup: flash attention is disabled
+0.04.848.602 W warmup: please report this on github as an issue
+0.04.848.603 W warmup: ref: https://github.com/ggml-org/llama.cpp/pull/16837#issuecomment-3461676118
+0.04.848.604 W warmup: *****************************************************************
+0.04.861.752 I mtmd_cli_context: chat template example:
+<|im_start|>system
+You are a helpful assistant<|im_end|>
+<|im_start|>user
+Hello<|im_end|>
+<|im_start|>assistant
+Hi there<|im_end|>
+<|im_start|>user
+How are you?<|im_end|>
+<|im_start|>assistant
+
+0.04.861.772 I main: loading model: /data/data/com.termux/files/home/models/Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf
+0.04.861.877 W WARN: This is an experimental CLI for testing multimodal capability.
+0.04.861.884 W       For normal use cases, please use the standard llama-cli
+0.05.699.478 I encoding mtmd batch, n_chunks = 1 (done = 1, total = 3)
+1.07.136.928 I mtmd batch encoding done in 61438 ms
+
+这张图片展示了一个简单的几何图形和文字。背景是浅蓝色的天空，天空中有一个黄色的圆形，可能是太阳。在天空下方，有一片绿色的草地。在草地上方，有一个蓝色的三角形和一个红色的矩形，这两个形状紧密地靠在一起。图片的底部有一行黑色的文字，写着“ON-DEVICE VLM TEST”。整个图片给人一种简洁、明亮的感觉。
+
+
+--- 结束 ---

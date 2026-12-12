@@ -1,0 +1,5 @@
+.claude/
+*.log
+results/.m*_tmp.txt
+Thumbs.db
+.DS_Store

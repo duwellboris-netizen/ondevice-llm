@@ -1,0 +1,165 @@
+
+==============================================
+实验 00 运行记录 | 模式: all | Sun Dec  6 12:23:01 CST 2026
+模型: qwen2.5-1.5b-instruct-q4_k_m.gguf
+硬件: Snapdragon 8+ Gen 1 / Adreno 730 / 12GB
+==============================================
+===== [CPU] 上下文缩放 (t=4) =====
+----- prompt 2048 -----
+| model                          |       size |     params | backend    | threads |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --------------: | -------------------: |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |          pp2048 |         59.64 ± 4.10 |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |           tg128 |         17.57 ± 0.04 |
+
+build: 9a278b02b (12855)
+----- prompt 4096 -----
+| model                          |       size |     params | backend    | threads |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --------------: | -------------------: |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |          pp4096 |         36.51 ± 0.24 |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |           tg128 |         11.67 ± 0.03 |
+
+build: 9a278b02b (12855)
+----- prompt 8192 -----
+| model                          |       size |     params | backend    | threads |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --------------: | -------------------: |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |          pp8192 |         29.49 ± 0.13 |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |           tg128 |         12.03 ± 0.07 |
+
+build: 9a278b02b (12855)
+
+===== [GPU] 上下文缩放 (ngl=99, t=4) =====
+[跳过] build-vulkan 未编译，需先 cmake -DGGML_VULKAN=ON 编译后再跑 gpu 模式
+--- 结束 ---
+
+==============================================
+实验 00 运行记录 | 模式: gpu | Sun Dec  6 14:26:53 CST 2026
+模型: qwen2.5-1.5b-instruct-q4_k_m.gguf
+硬件: Snapdragon 8+ Gen 1 / Adreno 730 / 12GB
+==============================================
+===== [GPU] 上下文缩放 (ngl=99, t=4) =====
+----- prompt 2048 -----
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = Turnip Adreno (TM) 725 (turnip Mesa driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 128 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: device lost on Vulkan0
+ggml_vulkan: ctx->device->device.waitForFences({ ctx->almost_ready_fence }, true, UINT64_MAX) at /data/data/com.termux/files/home/llama.cpp/ggml/src/ggml-vulkan/ggml-vulkan.cpp:350
+0: 0x7546ea2bd0 
+1: 0x7546ea2b90 
+2: 0x7546eb999c 
+3: 0x75371126e0 
+4: 0x75371305d8 __cxa_rethrow
+5: 0x753f6cf1bc 
+6: 0x753f760ac0 
+7: 0x753f77a4e8 
+8: 0x7546ec6f98 
+9: 0x7546ec6648 ggml_backend_sched_graph_compute_async
+10: 0x75423d8f58 _ZN13llama_context13graph_computeEP11ggml_cgraphb
+11: 0x75423d8a18 _ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status
+12: 0x75423da4e8 _ZN13llama_context6decodeERK15llama_batch_ext
+13: 0x7549078784 
+14: 0x7549073c60 _Z11llama_benchiPPc
+15: 0x7548f58078 __libc_init
+libc++abi: terminating due to uncaught exception of type N2vk15DeviceLostErrorE: vk::Device::waitForFences: ErrorDeviceLost
+/data/data/com.termux/files/home/bench/00_longtext_cpu_gpu.sh: line 25: 26975 Aborted                    $GPU_BIN -m "$MODEL" -p "$c" -n 128 -t 4 -ngl 99 -r 3
+----- prompt 4096 -----
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = Turnip Adreno (TM) 725 (turnip Mesa driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 128 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: device lost on Vulkan0
+ggml_vulkan: ctx->device->device.waitForFences({ ctx->almost_ready_fence }, true, UINT64_MAX) at /data/data/com.termux/files/home/llama.cpp/ggml/src/ggml-vulkan/ggml-vulkan.cpp:350
+0: 0x7a458b7bd0 
+1: 0x7a458b7b90 
+2: 0x7a458ce99c 
+3: 0x7a45ab56e0 
+4: 0x7a45ad35d8 __cxa_rethrow
+5: 0x7a4aae51bc 
+6: 0x7a4ab76ac0 
+7: 0x7a4ab904e8 
+8: 0x7a458dbf98 
+9: 0x7a458db648 ggml_backend_sched_graph_compute_async
+10: 0x7a4e1e5f58 _ZN13llama_context13graph_computeEP11ggml_cgraphb
+11: 0x7a4e1e5a18 _ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status
+12: 0x7a4e1e74e8 _ZN13llama_context6decodeERK15llama_batch_ext
+13: 0x7a4def1784 
+14: 0x7a4deecc60 _Z11llama_benchiPPc
+15: 0x7a47e9c078 __libc_init
+libc++abi: terminating due to uncaught exception of type N2vk15DeviceLostErrorE: vk::Device::waitForFences: ErrorDeviceLost
+/data/data/com.termux/files/home/bench/00_longtext_cpu_gpu.sh: line 25: 26991 Aborted                    $GPU_BIN -m "$MODEL" -p "$c" -n 128 -t 4 -ngl 99 -r 3
+----- prompt 8192 -----
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = Turnip Adreno (TM) 725 (turnip Mesa driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 128 | shared memory: 32768 | int dot: 1 | matrix cores: none
+ggml_vulkan: device lost on Vulkan0
+ggml_vulkan: ctx->device->device.waitForFences({ ctx->almost_ready_fence }, true, UINT64_MAX) at /data/data/com.termux/files/home/llama.cpp/ggml/src/ggml-vulkan/ggml-vulkan.cpp:350
+0: 0x7aad2dfbd0 
+1: 0x7aad2dfb90 
+2: 0x7aad2f699c 
+3: 0x7ab07326e0 
+4: 0x7ab07505d8 __cxa_rethrow
+5: 0x7aa7ad71bc 
+6: 0x7aa7b68ac0 
+7: 0x7aa7b824e8 
+8: 0x7aad303f98 
+9: 0x7aad303648 ggml_backend_sched_graph_compute_async
+10: 0x7ab800ef58 _ZN13llama_context13graph_computeEP11ggml_cgraphb
+11: 0x7ab800ea18 _ZN13llama_context14process_ubatchERK12llama_ubatch14llm_graph_typeP22llama_memory_context_iR11ggml_status
+12: 0x7ab80104e8 _ZN13llama_context6decodeERK15llama_batch_ext
+13: 0x7abb6bc784 
+14: 0x7abb6b7c60 _Z11llama_benchiPPc
+15: 0x7ab6e6e078 __libc_init
+libc++abi: terminating due to uncaught exception of type N2vk15DeviceLostErrorE: vk::Device::waitForFences: ErrorDeviceLost
+/data/data/com.termux/files/home/bench/00_longtext_cpu_gpu.sh: line 25: 27011 Aborted                    $GPU_BIN -m "$MODEL" -p "$c" -n 128 -t 4 -ngl 99 -r 3
+--- 结束 ---
+
+==============================================
+实验 00 运行记录 | 模式: interleave | Sun Dec  6 15:17:40 CST 2026
+模型: qwen2.5-1.5b-instruct-q4_k_m.gguf
+硬件: Snapdragon 8+ Gen 1 / Adreno 730 / 12GB
+==============================================
+===== [INTERLEAVE] 同上下文交替 CPU/GPU，ub 按上下文缩放 =====
+----- prompt 2048 (ub=256) | GPU -----
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = Turnip Adreno (TM) 725 (turnip Mesa driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 128 | shared memory: 32768 | int dot: 1 | matrix cores: none
+| model                          |       size |     params | backend    | ngl | threads | n_ubatch |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | ------: | -------: | --------------: | -------------------: |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | Vulkan     |  99 |       4 |      256 |          pp2048 |         70.46 ± 1.64 |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | Vulkan     |  99 |       4 |      256 |           tg128 |         13.36 ± 0.46 |
+
+build: 9a278b02b (12855)
+----- prompt 2048 (ub=256) | CPU -----
+| model                          |       size |     params | backend    | threads | n_ubatch |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | -------: | --------------: | -------------------: |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |      256 |          pp2048 |         41.67 ± 0.10 |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |      256 |           tg128 |         11.86 ± 0.16 |
+
+build: 9a278b02b (12855)
+----- prompt 4096 (ub=128) | GPU -----
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = Turnip Adreno (TM) 725 (turnip Mesa driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 128 | shared memory: 32768 | int dot: 1 | matrix cores: none
+| model                          |       size |     params | backend    | ngl | threads | n_ubatch |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | ------: | -------: | --------------: | -------------------: |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | Vulkan     |  99 |       4 |      128 |          pp4096 |         30.19 ± 0.06 |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | Vulkan     |  99 |       4 |      128 |           tg128 |         12.86 ± 1.01 |
+
+build: 9a278b02b (12855)
+----- prompt 4096 (ub=128) | CPU -----
+| model                          |       size |     params | backend    | threads | n_ubatch |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | -------: | --------------: | -------------------: |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |      128 |          pp4096 |         34.23 ± 0.04 |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |      128 |           tg128 |         12.12 ± 0.05 |
+
+build: 9a278b02b (12855)
+----- prompt 8192 (ub=64) | GPU -----
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = Turnip Adreno (TM) 725 (turnip Mesa driver) | uma: 1 | rebar: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 128 | shared memory: 32768 | int dot: 1 | matrix cores: none
+| model                          |       size |     params | backend    | ngl | threads | n_ubatch |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | --: | ------: | -------: | --------------: | -------------------: |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | Vulkan     |  99 |       4 |       64 |          pp8192 |         17.06 ± 0.08 |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | Vulkan     |  99 |       4 |       64 |           tg128 |         13.05 ± 0.98 |
+
+build: 9a278b02b (12855)
+----- prompt 8192 (ub=64) | CPU -----
+| model                          |       size |     params | backend    | threads | n_ubatch |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | -------: | --------------: | -------------------: |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |       64 |          pp8192 |         15.58 ± 1.82 |
+| qwen2 1.5B Q4_K - Medium       |   1.04 GiB |     1.78 B | CPU        |       4 |       64 |           tg128 |         10.65 ± 0.01 |
+
+build: 9a278b02b (12855)
+--- 结束 ---

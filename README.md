@@ -1,0 +1,59 @@
+# ondevice-llm
+
+端侧多模态 LLM 实验：在一台普通 Android 手机上跑 Qwen2.5-VL-3B，做本地「看图说话 / 视觉问答」，目标是最终做成自动拍照、本地推理的 App（对齐智能眼镜、机器人的视觉系统形态）。
+
+## 硬件与环境
+
+| 项 | 配置 |
+|---|---|
+| 手机 | Honor X60 GT，骁龙 8+ Gen 1，Adreno 730，12 GB |
+| 运行时 | Termux + llama.cpp（CPU 构建 + Vulkan/Turnip 构建） |
+| 模型 | Qwen2.5-VL-3B-Instruct Q4_K_M + mmproj Q8_0 |
+| 远程控制 | Windows ↔ ADB + SSH（sshd 监听 8022） |
+
+## 实验记录
+
+| 编号 | 内容 | 入口 |
+|---|---|---|
+| 00 | 长文本推理 CPU vs GPU（上下文 2k/4k/8k，同 ubatch 交替对比） | `scripts/00_longtext_cpu_gpu.sh` |
+| 01 | 单图 VQA 冒烟测试（llama-mtmd-cli，CPU/GPU） | `scripts/01_vlm_smoke.sh` |
+| 02 | 图像 token 阶梯 128/256/512/1024/默认 | `scripts/02_image_tokens.sh` |
+| 03 | 常驻 llama-server 端到端请求延迟 | `scripts/03_server_latency.sh` |
+
+原始输出在 `results/`，文件名与脚本编号严格对应。
+
+## 关键结论
+
+**CPU vs GPU（Qwen2.5-1.5B，t=4）**
+
+- GPU 的优势取决于 ubatch：上下文 2048 且 ub=256 时 pp 快 1.7 倍；4096 起 Turnip 被迫降 ub，优势消失；8192 只能 ub=64，CPU 反超 73%。
+- 解码（tg）两者接近，GPU 略快但方差大，CPU 稳定。
+- Turnip 稳定上限：`ubatch × 上下文 ≈ 0.5M`；超过 1M 必挂（device lost）。
+
+**VLM 延迟（Qwen2.5-VL-3B，Vulkan，图像 512 token）**
+
+| 场景 | 首字 TTFT | 总时长 |
+|---|---|---|
+| 新图（首次） | 16.7 s | 21.9 s |
+| 同图（前缀缓存命中） | 0.28 s | 5.4 s |
+
+- 视觉编码是主要成本，随图像 token 近似线性增长（CPU ≈ 95 ms/token，GPU ≈ 22 ms/token）。
+- 3B Q4 在 GPU 上解码约 7.4 token/s。
+
+## 目录结构
+
+```
+scripts/   实验脚本（编号 ↔ results 文件名）
+results/   实验原始输出
+assets/    测试素材
+docs/      环境搭建与工具配置记录
+```
+
+## 路线图
+
+- [x] CPU / GPU 基线 benchmark
+- [x] 单图 VQA 打通（CLI + 常驻 HTTP 服务）
+- [ ] Android App 走路骨架：CameraX 自动拍照 → 本地推理 → 流式回答
+- [ ] 图像分辨率/回答长度的延迟-画质曲线
+- [ ] 功耗与 30 分钟降频曲线
+- [ ] NPU（QNN）推理引擎接入，与 llama.cpp 共用接口抽象
