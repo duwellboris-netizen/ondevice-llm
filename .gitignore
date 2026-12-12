@@ -15,3 +15,7 @@ build*.log
 stability*.log
 stability_progress.txt
 adb_server*.log
+ui.xml
+.kotlin/
+*.apk
+metrics*.txt

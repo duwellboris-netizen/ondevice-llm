@@ -1,0 +1,38 @@
+
+==============================================
+实验 03 常驻服务延迟 | Sun Dec  6 17:20:24 CST 2026
+Vulkan ngl=99 | 图像 512 token | 输出上限 40 token
+==============================================
+[server] 启动中…
+[server] 就绪 (6 s)
+===== 请求体 13187 字节 | max_tokens=40 =====
+curl: option -d: error encountered when reading a file
+curl: try 'curl --help' or 'curl --manual' for more information
+----- [请求 1] 总时长=21ms -----
+
+curl: option -d: error encountered when reading a file
+curl: try 'curl --help' or 'curl --manual' for more information
+----- [请求 2] 总时长=20ms -----
+
+curl: option -d: error encountered when reading a file
+curl: try 'curl --help' or 'curl --manual' for more information
+----- [请求 3] 总时长=20ms -----
+
+--- 结束 ---
+
+==============================================
+实验 03 常驻服务延迟 | Sun Dec  6 17:20:49 CST 2026
+Vulkan ngl=99 | 图像 512 token | 输出上限 40 token
+==============================================
+[server] 已在运行
+===== 请求体 13187 字节 | max_tokens=40 =====
+  首字TTFT=16699ms
+----- [请求 1] 总时长=21857ms -----
+这张图片展示了一个简单的图形和文字。以下是详细描述：\n\n1. **形状**：\n   - 图片中有两个基本的几何形状：一个蓝色的三角形和一个红色的矩
+  首字TTFT=280ms
+----- [请求 2] 总时长=5391ms -----
+这张图片展示了一个简单的图形和文字。以下是详细描述：\n\n1. **形状**：\n   - 图片中有两个基本的几何形状：一个蓝色的三角形和一个红色的矩
+  首字TTFT=283ms
+----- [请求 3] 总时长=5462ms -----
+这张图片展示了一个简单的图形和文字。以下是详细描述：\n\n1. **形状**：\n   - 图片中有两个基本的几何形状：一个蓝色的三角形和一个红色的矩
+--- 结束 ---
