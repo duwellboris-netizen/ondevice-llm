@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# 05 图像 token 档位：App 实拍 → 常驻 llama-server（Vulkan）端到端延迟与画质
+# 2026-12-12 22:06–22:13，同一台电脑桌面场景，prompt 固定"请用中文简短描述你看到的内容，1 到 2 句话。"
+# 服务端 --image-min/max-tokens 分别设为 512 / 256 / 128，每次真实重启服务
+
+===== 结果 =====
+
+image tokens   prompt tokens   TTFT（首字）        总耗时            画质（同一场景）
+512            ~558            16.4 – 16.5 s       18.3 – 22.6 s     可读出屏幕上的卡通图与字幕颜色
+256            ~240             8.0 – 8.8 s        9.4 – 13.2 s     主体正确，屏幕内容概括偏粗（把代码界面说成聊天软件）
+128            ~123             4.5 – 5.4 s        6.1 – 7.1 s      主体正确，"手指在键盘上点击，屏幕显示代码编辑器"
+
+关键结论
+  - 视觉编码成本近似与图像 token 线性：512→240 省 ~8.5 s，240→123 再省 ~3.5 s
+  - 解码稳定 9.5 token/s（GPU），短回答下解码占比小
+  - 128 token 在"人在做什么 + 大致环境"这类描述任务上质量足够，推荐作为 App 默认档
+  - 需要读屏幕细字/小物体时再切 512 档（延迟翻 3–4 倍）
+  - 坑：脚本 start 模式检测"已在运行"会跳过重启，测档位必须确认进程真换过（对比 prompt token 数）
+
+===== 原始 metrics（<epoch_ms> ok ttft=<ms> total=<ms> chars=<n>）=====
+# 512
+1797082781628 ok ttft=16615 total=19128 chars=35
+1797082811787 ok ttft=16409 total=21032 chars=65
+# 256
+1797084502954 ok ttft=8843 total=13242 chars=70
+1797084524712 ok ttft=7962 total=10586 chars=45
+1797084549704 ok ttft=7959 total=9420 chars=27
+# 128
+1797084774329 ok ttft=5366 total=7085 chars=29
+1797084793739 ok ttft=4476 total=6122 chars=27
+
+===== 服务端计时（每种档位末次）=====
+# 512
+prompt eval time = 15740 ms / 558 tokens
+# 256
+prompt eval time = 7887 ms / 240 tokens (32.9 ms per token, 30.4 tok/s)
+        eval time = 2208 ms /  22 tokens (105 ms per token, 9.5 tok/s)
+# 128
+prompt eval time = 5205 ms / 157 tokens
+prompt eval time = 4408 ms / 123 tokens (35.8 ms per token, 27.9 tok/s)
