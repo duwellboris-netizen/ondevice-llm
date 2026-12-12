@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,9 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.max
 
@@ -37,8 +41,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var statusView: TextView
     private lateinit var answerView: TextView
     private lateinit var retakeButton: Button
+    private lateinit var snapshotView: ImageView
 
     private var imageCapture: ImageCapture? = null
+    private var lastCapturedAt = ""
     private var busy = false
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val engine: VisionEngine by lazy { HttpVisionEngine(BuildConfig.ENGINE_URL) }
@@ -57,6 +63,7 @@ class MainActivity : ComponentActivity() {
         statusView = findViewById(R.id.status)
         answerView = findViewById(R.id.answer)
         retakeButton = findViewById(R.id.retake)
+        snapshotView = findViewById(R.id.snapshot)
 
         retakeButton.setOnClickListener { captureAndAsk() }
         statusView.text = "引擎: ${BuildConfig.ENGINE_URL}"
@@ -117,7 +124,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun ask(jpeg: ByteArray) {
-        statusView.text = "上传推理中… (${jpeg.size / 1024} KB)"
+        val capturedAt = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        lastCapturedAt = capturedAt
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.let {
+            snapshotView.setImageBitmap(it)
+            snapshotView.visibility = ImageView.VISIBLE
+        }
+        statusView.text = "拍摄于 $capturedAt · 推理中 (${jpeg.size / 1024} KB)"
         val started = SystemClock.elapsedRealtime()
         var ttft = -1L
         val answer = StringBuilder()
@@ -139,7 +152,7 @@ class MainActivity : ComponentActivity() {
                 logMetric("ok ttft=$ttft total=$total chars=${answer.length}")
                 Log.i(TAG, "done ttft=${ttft} total=${total} chars=${answer.length}")
                 runOnUiThread {
-                    statusView.text = "首字 ${ttft}ms | 总 ${total}ms | ${answer.length} 字"
+                    statusView.text = "拍摄于 $lastCapturedAt · 首字 ${ttft}ms | 总 ${total}ms | ${answer.length} 字"
                     busy = false
                 }
             } catch (e: Exception) {

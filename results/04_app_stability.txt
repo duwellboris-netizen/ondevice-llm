@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# 04 稳定性：App 连续 20 帧自动拍照 → 常驻 llama-server 推理
+# 设备：Honor X60 GT (SD 8+ Gen 1 / Adreno 730)，llama-server Vulkan，图像 512 token
+# 环境：screen 常亮关闭，USB 连接，adb input tap 触发「重拍」，间隔 30s
+# 记录：App 端 /sdcard/Android/data/com.ondevice.vqa/files/metrics.txt
+
+===== 结果（2026-12-12 21:40–21:50，共 21 次：1 次启动自动拍 + 20 次点击重拍）=====
+
+runs=21 ok=21 err=0
+ttft_ms:  min=16381 p50=16458 p95=19063 max=19111
+total_ms: min=18263 p50=20666 p95=22584 max=22592
+chars:    min=25    p50=45    p95=65    max=68
+
+阶段对比（相邻 10 次均值）
+  前 10 次 TTFT 16.4s / 总 19.7s
+  后 10 次 TTFT 17.8s / 总 21.4s
+  → 约 8 分钟后开始热降频，TTFT +8%，总耗时 +8.6%
+
+可靠性
+  - 失败 0 次，无超时、无 HTTP 错误
+  - adb 连接全程未掉（20/20 采样 adb=device）
+  - 设备未重启：/proc/uptime 显示连续运行 53 天
+    → 此前"自动关机"并非真实断电，应属系统 UI 卡死/息屏，非硬件保护性关机
+  - 手机内存：used 9.4 GB / 12 GB，available 1.9 GB（服务端常驻 3B 模型）
+
+===== 原始数据 =====
+1797082781628 ok ttft=16615 total=19128 chars=35
+1797082811787 ok ttft=16409 total=21032 chars=65
+1797082840305 ok ttft=16411 total=19275 chars=41
+1797082872023 ok ttft=16388 total=20758 chars=62
+1797082899756 ok ttft=16381 total=18263 chars=27
+1797082931114 ok ttft=16415 total=19314 chars=42
+1797082961427 ok ttft=16449 total=19348 chars=42
+1797082992280 ok ttft=16392 total=19963 chars=51
+1797083023318 ok ttft=16462 total=20666 chars=60
+1797083051793 ok ttft=16439 total=18914 chars=34
+1797083083039 ok ttft=16454 total=19891 chars=46
+1797083114454 ok ttft=16493 total=21069 chars=63
+1797083145160 ok ttft=16523 total=21506 chars=68
+1797083174042 ok ttft=16470 total=20192 chars=55
+1797083203837 ok ttft=16423 total=19662 chars=45
+1797083235081 ok ttft=16458 total=20668 chars=60
+1797083265694 ok ttft=18997 total=20962 chars=25
+1797083297585 ok ttft=19063 total=22584 chars=45
+1797083327897 ok ttft=19046 total=22592 chars=43
+1797083357368 ok ttft=18993 total=21840 chars=34
+1797083388330 ok ttft=19111 total=22464 chars=43

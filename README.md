@@ -19,6 +19,7 @@
 | 01 | 单图 VQA 冒烟测试（llama-mtmd-cli，CPU/GPU） | `scripts/01_vlm_smoke.sh` |
 | 02 | 图像 token 阶梯 128/256/512/1024/默认 | `scripts/02_image_tokens.sh` |
 | 03 | 常驻 llama-server 端到端请求延迟 | `scripts/03_server_latency.sh` |
+| 04 | App 连续 20 帧稳定性 / 热降频 | `scripts/analyze_metrics.py` |
 
 原始输出在 `results/`，文件名与脚本编号严格对应。
 
@@ -37,6 +38,13 @@
 | 新图（首次） | 16.7 s | 21.9 s |
 | 同图（前缀缓存命中） | 0.28 s | 5.4 s |
 
+**稳定性（App 连续 21 次拍照问答，512 图像 token）**
+
+- 21/21 成功，0 错误，adb 全程在线，设备未重启
+- TTFT p50 16.5 s / p95 19.1 s；总耗时 p50 20.7 s / p95 22.6 s
+- 约 8 分钟后进入降频档：TTFT 16.4 s → 19.0 s（+8%），维持不恶化
+- 内存常驻 9.4 GB / 12 GB（3B Q4 + 512 token 上下文）
+
 - 视觉编码是主要成本，随图像 token 近似线性增长（CPU ≈ 95 ms/token，GPU ≈ 22 ms/token）。
 - 3B Q4 在 GPU 上解码约 7.4 token/s。
 
@@ -46,7 +54,8 @@
 
 - CameraX 后置相机，启动后自动拍一帧，可点「重拍」
 - 把 JPEG 缩到最长边 1024，走 HTTP 流式请求本机 llama-server（`127.0.0.1:8080`）
-- 界面显示首字延迟 TTFT、总耗时、输出字数
+- 界面显示拍下的那一帧快照 + 拍摄时间戳，回答与画面一一对应
+- 界面显示首字延迟 TTFT、总耗时、输出字数；指标写入 App 外部目录 `metrics.txt`
 - 引擎通过 `VisionEngine` 接口抽象，后续可替换 JNI/AAR 或 QNN
 
 构建（Windows，无需 Android Studio）：
@@ -77,6 +86,7 @@ docs/      环境搭建与工具配置记录
 - [x] CPU / GPU 基线 benchmark
 - [x] 单图 VQA 打通（CLI + 常驻 HTTP 服务）
 - [x] Android App 走路骨架：CameraX 自动拍照 → 本地推理 → 流式回答
+- [x] 连续 20 帧稳定性与热降频基线
 - [ ] 图像分辨率/回答长度的延迟-画质曲线
 - [ ] 功耗与 30 分钟降频曲线
 - [ ] NPU（QNN）推理引擎接入，与 llama.cpp 共用接口抽象
