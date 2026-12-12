@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
         setContentView(R.layout.activity_main)
 
         previewView = findViewById(R.id.preview)
+        previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
         statusView = findViewById(R.id.status)
         answerView = findViewById(R.id.answer)
         retakeButton = findViewById(R.id.retake)

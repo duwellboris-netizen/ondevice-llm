@@ -61,12 +61,11 @@ class HttpVisionEngine(private val baseUrl: String) : VisionEngine {
                 val data = line.removePrefix("data:").trim()
                 if (data == "[DONE]") break
                 val delta = runCatching {
-                    JSONObject(data)
+                    val o = JSONObject(data)
                         .getJSONArray("choices")
                         .getJSONObject(0)
                         .optJSONObject("delta")
-                        ?.optString("content")
-                        .orEmpty()
+                    if (o == null || o.isNull("content")) "" else o.optString("content")
                 }.getOrElse { if (it is JSONException) "" else throw it }
                 if (delta.isNotEmpty()) {
                     if (first) {

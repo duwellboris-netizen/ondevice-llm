@@ -10,3 +10,5 @@ app/build/
 build/
 *.iml
 .idea/
+shot*.png
+build*.log
