@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity() {
                     }
                 })
                 val total = SystemClock.elapsedRealtime() - started
+                logMetric("ok ttft=$ttft total=$total chars=${answer.length}")
                 Log.i(TAG, "done ttft=${ttft} total=${total} chars=${answer.length}")
                 runOnUiThread {
                     statusView.text = "首字 ${ttft}ms | 总 ${total}ms | ${answer.length} 字"
@@ -143,12 +144,22 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (e: Exception) {
                 val total = SystemClock.elapsedRealtime() - started
+                logMetric("err total=$total msg=${e.message}")
                 Log.e(TAG, "error total=${total}: ${e.message}")
                 runOnUiThread {
                     statusView.text = "引擎错误(${total}ms): ${e.message}"
                     busy = false
                 }
             }
+        }
+    }
+
+    /** 指标追加到 App 外部目录，便于 adb pull 统计 */
+    private fun logMetric(line: String) {
+        runCatching {
+            val dir = getExternalFilesDir(null) ?: return
+            val f = java.io.File(dir, "metrics.txt")
+            f.appendText(System.currentTimeMillis().toString() + " " + line + System.lineSeparator())
         }
     }
 
