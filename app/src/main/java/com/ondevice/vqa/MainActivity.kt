@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Button
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -135,12 +136,14 @@ class MainActivity : ComponentActivity() {
                     }
                 })
                 val total = SystemClock.elapsedRealtime() - started
+                Log.i(TAG, "done ttft=${ttft} total=${total} chars=${answer.length}")
                 runOnUiThread {
                     statusView.text = "首字 ${ttft}ms | 总 ${total}ms | ${answer.length} 字"
                     busy = false
                 }
             } catch (e: Exception) {
                 val total = SystemClock.elapsedRealtime() - started
+                Log.e(TAG, "error total=${total}: ${e.message}")
                 runOnUiThread {
                     statusView.text = "引擎错误(${total}ms): ${e.message}"
                     busy = false
@@ -183,6 +186,7 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val TAG = "VQA"
         private const val PROMPT = "请用中文简短描述你看到的内容，1 到 2 句话。"
     }
 }
