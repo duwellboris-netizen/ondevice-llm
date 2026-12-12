@@ -19,3 +19,6 @@ ui.xml
 .kotlin/
 *.apk
 metrics*.txt
+third_party/llama.cpp/
+app/.cxx/
+test*.jpg

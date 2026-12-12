@@ -7,7 +7,7 @@
 | 项 | 配置 |
 |---|---|
 | 手机 | Honor X60 GT，骁龙 8+ Gen 1，Adreno 730，12 GB |
-| 运行时 | Termux + llama.cpp（CPU 构建 + Vulkan/Turnip 构建） |
+| 运行时 | App 内嵌 llama.cpp（JNI，CPU 构建）；Termux + llama-server 作为 HTTP 回退 |
 | 模型 | Qwen2.5-VL-3B-Instruct Q4_K_M + mmproj Q8_0 |
 | 远程控制 | Windows ↔ ADB + SSH（sshd 监听 8022） |
 
@@ -51,6 +51,19 @@
 - 描述"人在做什么/大致环境"时 128 token 已够用，推荐 App 默认；读屏幕小字再切 512。
 - 视觉编码成本与图像 token 近似线性，解码稳定 9.5 tok/s。
 
+**App 内嵌引擎（JNI，CPU-only，图像 32 token ≈ 实际 24）**
+
+| 指标 | 数值 |
+|---|---|
+| 首字 TTFT | 3.7 – 4.3 s |
+| 总耗时 | 6.4 – 7.2 s |
+| 文本解码 | ~120 ms/token（27 token 输出约 3.2 s） |
+| 图像编码 | 随图像 token 近似线性：32→1.6 s，64→4.3 s，128→8.8 s |
+
+- 不依赖 Termux，模型放 `files/models/` 即走本地推理，否则回落 `127.0.0.1:8080`。
+- 24 个图像 token 已能稳定描述"钢笔在笔记本上、旁边有杯子和橡皮"这类场景。
+- 实测踩过的两个坑：Debug 变体默认 `-O0`（慢几十倍，需强制 `-O3`）；交叉编译默认只开基线 NEON（需 `GGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm+fp16`）。
+
 **稳定性（App 连续 21 次拍照问答，512 图像 token）**
 
 - 21/21 成功，0 错误，adb 全程在线，设备未重启
@@ -68,32 +81,28 @@
 - CameraX 后置相机，启动后自动拍一帧，可点「重拍」
 - 「连续」开关：一帧完成 1.5 s 后自动拍下一帧（128 token 下约 8 s 一帧）
 - 「语音」开关：用系统 TTS（离线中文）朗读最新回答，新回答打断旧的
-- 把 JPEG 缩到最长边 1024，走 HTTP 流式请求本机 llama-server（`127.0.0.1:8080`）
+- 把 JPEG 缩到最长边 1024；引擎通过 `VisionEngine` 接口抽象，启动时自动选择：
+  - **本地**：`files/models/` 下有模型 → 进程内 llama.cpp（JNI，`LlamaBridge` + `LocalVisionEngine`）
+  - **HTTP**：没有模型文件 → 请求本机 llama-server（`127.0.0.1:8080`）
 - 界面显示拍下的那一帧快照 + 拍摄时间戳，回答与画面一一对应
 - 界面显示首字延迟 TTFT、总耗时、输出字数；指标写入 App 外部目录 `metrics.txt`
-- 引擎通过 `VisionEngine` 接口抽象，后续可替换 JNI/AAR 或 QNN
 
-构建（Windows，无需 Android Studio）：
+完整部署步骤（环境、模型下载、构建、推模型、排错）见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
 
 ```bash
-# 需要 JDK 17 + Android SDK（platform 35 / build-tools 35.0.0）
-gradle assembleDebug
+bash scripts/setup_llama_cpp.sh   # 拉取 llama.cpp b12855（不随仓库分发）
+gradle :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
-
-运行前在 Termux 启动常驻服务：
-
-```bash
-bash ~/bench/03_server_latency.sh start
 ```
 
 ## 目录结构
 
 ```
-scripts/   实验脚本（编号 ↔ results 文件名）
+app/       Android App（Kotlin + CameraX + JNI + llama.cpp/mtmd）
+scripts/   实验脚本（编号 ↔ results 文件名）+ setup_llama_cpp.sh
 results/   实验原始输出
 assets/    测试素材
-docs/      环境搭建与工具配置记录
+docs/      部署指南与环境记录
 ```
 
 ## 路线图
@@ -103,6 +112,8 @@ docs/      环境搭建与工具配置记录
 - [x] Android App 走路骨架：CameraX 自动拍照 → 本地推理 → 流式回答
 - [x] 连续 20 帧稳定性与热降频基线
 - [x] 连续视觉模式 + 语音播报（系统 TTS）
+- [x] llama.cpp 内嵌 JNI：去掉 Termux 依赖（CPU，TTFT ~3.8 s）
+- [ ] Vulkan 后端（Adreno 730）加速图像编码
 - [ ] 图像分辨率/回答长度的延迟-画质曲线
 - [ ] 功耗与 30 分钟降频曲线
 - [ ] NPU（QNN）推理引擎接入，与 llama.cpp 共用接口抽象

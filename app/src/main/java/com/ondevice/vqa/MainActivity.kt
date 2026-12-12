@@ -56,7 +56,9 @@ class MainActivity : ComponentActivity() {
     private var ttsReady = false
     private var snapshotBitmap: Bitmap? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    private val engine: VisionEngine by lazy { HttpVisionEngine(BuildConfig.ENGINE_URL) }
+    private var engine: VisionEngine? = null
+    private var engineLabel = ""
+    private var localEngine: LocalVisionEngine? = null
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -77,12 +79,14 @@ class MainActivity : ComponentActivity() {
         speechSwitch = findViewById(R.id.speech)
 
         retakeButton.setOnClickListener { captureAndAsk() }
+
+        loadEngine()
         speechSwitch.setOnCheckedChangeListener { _, on -> speechEnabled = on }
         continuousSwitch.setOnCheckedChangeListener { _, on ->
             continuous = on
             if (on && !busy) captureAndAsk() else if (!on) statusView.text = "连续模式已停"
         }
-        statusView.text = "引擎: ${BuildConfig.ENGINE_URL}"
+        // 状态文案由 loadEngine 负责（先「加载引擎…」，加载完显示实际后端）
 
         initTts()
 
@@ -92,6 +96,27 @@ class MainActivity : ComponentActivity() {
             startCamera()
         } else {
             permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    /** 本地模型优先（files/models 下的 .gguf），否则回落到 Termux 常驻服务 */
+    private fun loadEngine() {
+        statusView.text = "加载引擎…"
+        lifecycleScope.launch(Dispatchers.IO) {
+            val dir = getExternalFilesDir(null)?.let { java.io.File(it, "models") }
+            val local = LocalVisionEngine.fromDir(dir)
+            runOnUiThread {
+                if (local != null) {
+                    localEngine = local
+                    engine = local
+                    engineLabel = "本地 llama.cpp"
+                } else {
+                    engine = HttpVisionEngine(BuildConfig.ENGINE_URL)
+                    engineLabel = "HTTP ${BuildConfig.ENGINE_URL}"
+                }
+                statusView.text = "引擎: $engineLabel"
+                Log.i(TAG, "engine=$engineLabel")
+            }
         }
     }
 
@@ -118,6 +143,12 @@ class MainActivity : ComponentActivity() {
     private fun captureAndAsk() {
         val capture = imageCapture ?: return
         if (busy) return
+        val eng = engine
+        if (eng == null) {
+            statusView.text = "模型加载中…"
+            previewView.postDelayed({ captureAndAsk() }, 1000)
+            return
+        }
         busy = true
         statusView.text = "拍摄中…"
 
@@ -156,7 +187,7 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                engine.describe(jpeg, PROMPT, object : VisionEngine.Listener {
+                (engine ?: throw IllegalStateException("引擎未就绪")).describe(jpeg, PROMPT, object : VisionEngine.Listener {
                     override fun onFirstToken() {
                         ttft = SystemClock.elapsedRealtime() - started
                         runOnUiThread {
