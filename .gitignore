@@ -4,3 +4,9 @@ results/.m*_tmp.txt
 Thumbs.db
 .DS_Store
 docs/FCC配置记录.md
+local.properties
+.gradle/
+app/build/
+build/
+*.iml
+.idea/

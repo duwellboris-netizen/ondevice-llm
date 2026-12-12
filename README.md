@@ -40,6 +40,29 @@
 - 视觉编码是主要成本，随图像 token 近似线性增长（CPU ≈ 95 ms/token，GPU ≈ 22 ms/token）。
 - 3B Q4 在 GPU 上解码约 7.4 token/s。
 
+## Android App（走路骨架）
+
+`app/` 是一个最小可用的 Android 应用：
+
+- CameraX 后置相机，启动后自动拍一帧，可点「重拍」
+- 把 JPEG 缩到最长边 1024，走 HTTP 流式请求本机 llama-server（`127.0.0.1:8080`）
+- 界面显示首字延迟 TTFT、总耗时、输出字数
+- 引擎通过 `VisionEngine` 接口抽象，后续可替换 JNI/AAR 或 QNN
+
+构建（Windows，无需 Android Studio）：
+
+```bash
+# 需要 JDK 17 + Android SDK（platform 35 / build-tools 35.0.0）
+gradle assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+运行前在 Termux 启动常驻服务：
+
+```bash
+bash ~/bench/03_server_latency.sh start
+```
+
 ## 目录结构
 
 ```
@@ -53,7 +76,7 @@ docs/      环境搭建与工具配置记录
 
 - [x] CPU / GPU 基线 benchmark
 - [x] 单图 VQA 打通（CLI + 常驻 HTTP 服务）
-- [ ] Android App 走路骨架：CameraX 自动拍照 → 本地推理 → 流式回答
+- [x] Android App 走路骨架：CameraX 自动拍照 → 本地推理 → 流式回答
 - [ ] 图像分辨率/回答长度的延迟-画质曲线
 - [ ] 功耗与 30 分钟降频曲线
 - [ ] NPU（QNN）推理引擎接入，与 llama.cpp 共用接口抽象
