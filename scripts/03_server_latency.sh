@@ -1,7 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # 实验 03：常驻 llama-server 的真实请求延迟（VLM，单图）
 # 用法：bash 03_server_latency.sh [start|bench|stop]
-#   start  启动常驻服务（Vulkan, ngl=99, 图像 512 token）
+#   start  启动常驻服务（Vulkan, ngl=99），图像 token 由 IMG_TOKENS 指定（默认 512）
 #   bench  连发 3 次请求，测量 TTFT / 总时长 / 输出
 #   stop   停止服务
 # 产物：~/bench/results/03_server_latency.txt
@@ -16,6 +16,7 @@ URL="http://127.0.0.1:$PORT"
 OUT=~/bench/results/03_server_latency.txt
 PROMPT="请用中文描述这张图片：有哪些形状、颜色、位置和文字？"
 MAXTOK=40
+IMG_TOKENS=${IMG_TOKENS:-512}
 mkdir -p ~/bench/results
 
 start_server() {
@@ -23,7 +24,7 @@ start_server() {
   echo "[server] 启动中…"
   setsid nohup "$BIN" -m "$MODEL" --mmproj "$MMPROJ" \
     -c 4096 -ngl 99 -t 4 -b 512 -ub 128 \
-    --image-min-tokens 512 --image-max-tokens 512 \
+    --image-min-tokens "$IMG_TOKENS" --image-max-tokens "$IMG_TOKENS" \
     --host 127.0.0.1 --port "$PORT" \
     > ~/bench/server.log 2>&1 < /dev/null &
   for i in $(seq 1 90); do
@@ -78,7 +79,7 @@ case "${1:-bench}" in
       echo
       echo "=============================================="
       echo "实验 03 常驻服务延迟 | $(date)"
-      echo "Vulkan ngl=99 | 图像 512 token | 输出上限 $MAXTOK token"
+      echo "Vulkan ngl=99 | 图像 $IMG_TOKENS token | 输出上限 $MAXTOK token"
       echo "=============================================="
       bench
       echo "--- 结束 ---"

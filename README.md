@@ -19,10 +19,11 @@
 | 01 | 单图 VQA 冒烟测试（llama-mtmd-cli，CPU/GPU） | `scripts/01_vlm_smoke.sh` |
 | 02 | 图像 token 阶梯 128/256/512/1024/默认 | `scripts/02_image_tokens.sh` |
 | 03 | 常驻 llama-server 端到端请求延迟 | `scripts/03_server_latency.sh` |
-| 04 | App 连续 20 帧稳定性 / 热降频 | `scripts/analyze_metrics.py` |
-| 05 | App 实拍下图像 token 档位（512/256/128）延迟-画质 | 同 03 脚本 + `--image-*-tokens` |
+| 04 | App 连续 20 帧稳定性 / 热降频 | `scripts/04_app_stability.sh` |
+| 05 | App 实拍下图像 token 档位（512/256/128）延迟-画质 | `scripts/05_image_tokens_app.sh` |
 
-原始输出在 `results/`，文件名与脚本编号严格对应。
+原始输出在 `results/`，文件名与脚本编号严格对应。04/05 是 PC 端脚本（走 adb/SSH 驱动手机），
+03 的图像 token 档位可用 `IMG_TOKENS=128 bash 03_server_latency.sh start` 指定。
 
 ## 关键结论
 
