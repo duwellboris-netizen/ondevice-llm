@@ -163,3 +163,13 @@ NNAPI probe: nnapi-reference compute rc=0 2.59ms out=[8.0, 0.0, 0.0, 0.0]
 - 设备列表 `{mtk-neuron_shim, nnapi-reference}` 的混合同模编译/执行已早先验证（FC+REDUCE_SUM）。
 - 脚本：`scripts/npu_probe/ops5.c`、`build_partial.py`（FC→MEAN 混合图）。
 
+## 10. 量化算子矩阵（2026-12-27 续）
+
+`ops6.c`：QUANT8_ASYMM（u8, zp=128）与 QUANT8_ASYMM_SIGNED（i8, zp=0）在 neuron 上：
+- ✅ ADD / MUL / SUB / MEAN / SOFTMAX / LOGISTIC / TANH / RELU / RELU6（u8 与 i8 都 YES）；DIV 仅 i8 YES（u8 构图失败）
+- ❌ 量化 SQRT 构图失败（NNAPI SQRT 仅浮点）
+- `ops7.c`：**DEQUANTIZE u8/i8 → FLOAT32 在 neuron 上 YES**
+
+→ int8 LayerNorm/RMSNorm 可在 NPU 上通过 `DEQUANTIZE → fp32(MEAN/SUB/MUL/ADD/SQRT/DIV) → QUANTIZE`
+完整表达；加上 FC/INT8、elementwise、softmax，Transformer 除 attention 的 BATCH_MATMUL 外商用算子齐备。
+
