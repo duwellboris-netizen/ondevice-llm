@@ -200,3 +200,19 @@ TFLite+NNAPI(NPU) vs XNNPACK(CPU)，int8 FC `2048→32768`（67M MAC，权重 67
 - 结论：**单 token 解码步的全部组件均可在 NNAPI 图中表达并数值正确执行**（NPU 跑 FC/归一化/逐元素，
   仅 BATCH_MATMUL 走 CPU 参考设备）。
 
+## 14. int8 量化层0实测（2026-12-27 续）
+
+脚本：`scripts/npu_probe/qwen05_layer0/{poc_c_prep_q8.py,part1n_q8.c,part2_q8.c,fc_q8.c,fc_q8pc.c}`。
+
+- **FC int8 类型矩阵**（`fc_q8.c`）：neuron 支持 `QUANT8_ASYMM_SIGNED`(zp0) 与 `QUANT8_ASYMM`(zp128) 同类型
+  输入/权重/输出（逐张量）；**逐通道权重 `TENSOR_QUANT8_SYMM_PER_CHANNEL` 被本机 NNAPI 验证拒绝**
+  （FC filter 必须与输入同类型，Android 16 实现不支持 FC per-channel）。
+- **int8 图速度**（同 fp32 图结构，FC 走 signed int8 + QUANTIZE/DEQUANTIZE 衔接）：
+  - part1n_q8：15.87 ms/iter（fp32 11.20）——小 FC 段 int8 反而慢（量化/反量化开销+小算子非瓶颈）
+  - part2_q8：**7.03 ms/iter**（fp32 21.14，约 3× 加速）
+  - 合计 ~23 ms/层（0.5B 24 层 ≈ 0.55 s/token），仍远慢于 llama.cpp CPU
+- **int8 精度不可接受**（逐张量 W8A8）：part1n attn maxdiff 0.0092（值域 ~0.02–0.4），part2 out maxdiff 0.091
+  （≈10–30% 相对误差）。numpy 精确模拟同量化方案得到同量级误差（attn 0.012 / out 0.174）→ 方案固有：
+  权重/激活离群值压缩动态范围；需 per-channel 权重（NNAPI FC 不支持）或 SmoothQuant 类通道缩放/
+  多 token 激活校准改善。
+
