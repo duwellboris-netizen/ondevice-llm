@@ -2,6 +2,15 @@
 
 端侧多模态 LLM 实验：在一台普通 Android 手机上跑 Qwen2.5-VL-3B，做本地「看图说话 / 视觉问答」，目标是最终做成自动拍照、本地推理的 App（对齐智能眼镜、机器人的视觉系统形态）。
 
+## 快速开始（不想编译？）
+
+1. 从 [Releases](https://github.com/duwellboris-netizen/ondevice-llm/releases/latest) 下载 `ondevice-vqa-v0.2.0.apk`
+2. 下载两个模型文件（约 2.5 GB，见 `docs/USAGE.md` 第 3 节）
+3. `adb install` APK，并把两个 `.gguf` 推到 `/sdcard/Android/data/com.ondevice.vqa/files/models/`
+4. 打开 **端侧视觉问答**，允许相机权限，等「加载引擎…」完成后自动拍一帧给出回答
+
+完整图文步骤、常见问题见 [`docs/USAGE.md`](docs/USAGE.md)。
+
 ## 硬件与环境
 
 | 项 | 配置 |
@@ -21,6 +30,7 @@
 | 03 | 常驻 llama-server 端到端请求延迟 | `scripts/03_server_latency.sh` |
 | 04 | App 连续 20 帧稳定性 / 热降频 | `scripts/04_app_stability.sh` |
 | 05 | App 实拍下图像 token 档位（512/256/128）延迟-画质 | `scripts/05_image_tokens_app.sh` |
+| 06 | vivo X80 运行时调参（setprop 扫描、分阶段计时、Mali/暂停预览/双峰记录） | `scripts/06_vivo_tuning.sh` |
 
 原始输出在 `results/`，文件名与脚本编号严格对应。04/05 是 PC 端脚本（走 adb/SSH 驱动手机），
 03 的图像 token 档位可用 `IMG_TOKENS=128 bash 03_server_latency.sh start` 指定。
@@ -129,7 +139,7 @@ app/       Android App（Kotlin + CameraX + JNI + llama.cpp/mtmd）；jniLibs �
 scripts/   实验脚本（编号 ↔ results 文件名）+ setup_llama_cpp.sh + patches/
 results/   实验原始输出
 assets/    测试素材
-docs/      部署指南（DEPLOY.md）、实测记录（vivo X80）、进展报告与环境记录
+docs/      使用教程（USAGE.md）、部署指南（DEPLOY.md）、实测记录（vivo X80）、进展报告与环境记录
 third_party/  构建依赖（llama.cpp / Vulkan-Headers / SPIRV-Headers 由脚本拉取，不随仓库；spirv-prefix 随仓库）
 ```
 

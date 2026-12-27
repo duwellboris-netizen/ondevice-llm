@@ -1,0 +1,94 @@
+================================================================================
+06 vivo X80 调参记录（2026-12-26 ~ 27）
+设备：vivo X80 (V2183A / 天玑 9000 / Mali-G710 / 12 GB / Android 16)
+配置：App 本地引擎，Qwen2.5-VL-3B Q4_K_M + mmproj Q8_0，64 图像 token，4 线程，全 CPU
+对应脚本：scripts/06_vivo_tuning.sh（分阶段计时协议与 setprop 扫描）
+================================================================================
+
+===== 1. 视觉编码后端：Mali GPU vs CPU（2026-12-26）=====
+
+同版本 APK，setprop debug.vqa.vision_gpu 控制；默认 64 图像 token：
+
+| 阶段              | CPU 视觉编码 | Mali GPU (Vulkan0) |
+|-------------------|--------------|--------------------|
+| image slice encode| 3.10 s       | 23.30 s            |
+| image decoded     | 1.20 s       | 1.75 s             |
+| prompt eval       | 6.58 s       | 26.89 s            |
+| TTFT / total      | 6.64 / 8.26 s| 26.93 / 30.26 s    |
+| 文本解码          | 95 ms/tok    | 196 ms/tok         |
+
+→ Mali 上视觉编码 GPU 慢 7.5 倍（`int dot: 0 | matrix cores: none`）；默认走 CPU。
+
+===== 2. 推理期间暂停 CameraX 预览（2026-12-26）=====
+
+原因：预览开启时 camerahal 常驻 100–200% CPU。改动：ask() 前 pauseCamera()，结束后恢复预览。
+
+| 阶段              | 暂停前 | 暂停后 |
+|-------------------|--------|--------|
+| image encode      | 4.35 s | 3.10 s |
+| image decoded     | 1.81 s | 1.20 s |
+| prompt eval       | 8.69 s | 6.58 s |
+| TTFT              | 8.78 s | 6.64 s |
+| 文本解码          | 154 ms/tok | 95 ms/tok |
+| total             | 11.24 s| 8.26 s |
+
+===== 3. 编译层：KleidiAI / SVE（2026-12-27）=====
+
+KleidiAI (GGML_CPU_KLEIDIAI=ON, v1.32.0) 日志：
+  kleidiai: primary q4 kernel feature I8MM
+  kleidiai: no compatible q4_k kernels found for CPU features mask 99
+  → Q4_K 内核要求 SVE 32 字节，本机 SVE 16 字节；只把 q8_0 mmproj 放进 CPU_KLEIDIAI 缓冲 (695 MiB)，无可测提速。
+
+SVE 编译（-march=armv8.2-a+dotprod+i8mm+fp16+sve+sve2+bf16）vs 默认（无 SVE），干净交替 A/B：
+
+| 配置   | image encode | prompt eval | TTFT   | total  | 文本解码   |
+|--------|--------------|-------------|--------|--------|------------|
+| SVE    | 4.75 s       | 8.08 s      | 8.13 s | 11.08 s| 173 ms/tok |
+| 非 SVE | 3.08 s       | 5.82 s      | 5.88 s | 6.98 s | 91.5 ms/tok|
+
+→ SVE 版更慢（~2×），默认关闭。
+
+===== 4. 运行时参数扫描（setprop，2026-12-27，含噪声）=====
+
+同一配置多次测量（base 三次）：文本解码 86.5 / 91.2 / 262.3 ms/tok —— 双峰，见第 5 节。
+非慢态样本（供参考，n=1/项）：
+
+| 配置          | image encode | prompt eval | 文本解码    |
+|---------------|--------------|-------------|-------------|
+| base (t4 ub256)| 3.26 s      | 6.62 s      | 198.6 ms/tok|
+| threads=5     | 3.87 s       | 7.98 s      | 303.8 ms/tok|
+| threads=6     | 3.76 s       | 7.63 s      | 125.5 ms/tok|
+| threads=8     | 3.68 s       | 6.83 s      | 171.4 ms/tok|
+| threads_batch=8| 3.73 s      | -           | 316.1 ms/tok|
+| ubatch=64     | 3.62 s       | 7.42 s      | 256.1 ms/tok|
+| ubatch=128    | 3.70 s       | 7.28 s      | 228.0 ms/tok|
+| ubatch=512    | 3.99 s       | 7.79 s      | 314.7 ms/tok|
+| flash=on      | 3.69 s       | 6.69 s      | 186.3 ms/tok|
+| flash=off     | 3.76 s       | 7.60 s      | 297.3 ms/tok|
+
+说明：扫描期间手机状态漂移导致方差极大，上述差异不具统计意义；未发现优于默认的参数。
+
+===== 5. 解码双峰排查（2026-12-27）=====
+
+快态 86–91 ms/tok，慢态 200–320 ms/tok；prefill 阶段基本不变；一旦变慢持续。
+
+已排除：
+- 线程落小核：setprop debug.vqa.affinity 4-7（验证 /proc/<pid>/task/*/status Cpus_allowed_list=4-7，
+  4 个线程全部绑大核），慢态仍 262–307 ms/tok；top 显示 4 线程各 ~95% 运行。
+- 缺页：单帧 major fault +5（4724 → 4729），minflt 正常。
+- 温控：dumpsys thermalservice Thermal Status 0；CPU 54°C / 电池 35.9°C；cooling device 全 0。
+- cameraHAL：预览时占 150–200%，但推理暂停预览期间归零；App 停止后也归零。
+
+慢态同时观察到：
+- 大核频率多数时间在 2.4/2.3 GHz（上限 2.85/3.05），偶到满频。
+- 内存 11.0/11.4 GB 已用，swap(zram) 2.9 GB；kswapd0 16%，system_server 26–51%，
+  com.vivo.health 瞬时 113% 在解码期间活动。
+- App 内存：Native Heap 2.95 GB（repack 权重）+ mmap 1.35 GB（模型文件页）。
+- 同帧逐 token 时间 85–380 ms 抖动（tok2 85.7 ms，tok3 380.3 ms）。
+
+结论：与系统内存紧张 + 后台服务活跃 + 大核频率被压低叠加有关。
+
+===== 6. 干净状态最好成绩（重启后、清后台、屏幕常亮）=====
+
+image encode 3.0–3.3 s；image decoded 1.4–1.6 s；chunk0 0.39–0.49 s；chunk2 0.78–0.87 s；
+prompt eval 5.7–6.2 s；文本解码 86–91 ms/tok；TTFT 5.9–6.2 s；total 7.0–7.2 s。
