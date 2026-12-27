@@ -112,3 +112,16 @@ ExecutionPlan::SimpleBody::finish: compilation finished successfully on mtk-neur
 - `createAdvCustom(out, path, customOps, options)` 的参数顺序为 customOps 在 options 之前。
 - 脚本：`scripts/npu_probe/neuropilot_t.c`、`build_big_fc.py`、`build_big_fc_fp32.py`
 
+## 7. 进一步验证（2026-12-27 续）
+
+在打通 NPU 执行后继续测：
+- **int8 模型**：TFLite int8 FC 必须用 **INT8 输入/输出**（`TensorType.INT8`, zero_point=0；UINT8 输入会被
+  NNAPI delegate 拒：`ANEURALNETWORKS_BAD_DATA`）。修正后 int8 FC `[1,2048]×[8192,2048]`：
+  NPU 1.57 ms vs XNNPACK 1.27 ms，输出哈希一致；batch=16：NPU 1.95 ms vs XNNPACK 1.18 ms。
+- **多层链**（FC→ReLU→FC，3 op，int8，21M MAC）：`Replacing 3 out of 3 node(s) with delegate
+  (TfLiteNnapiDelegate) node, yielding 1 partitions`，编译在 `mtk-neuron_shim`；
+  NPU 1.50 ms vs XNNPACK 1.49 ms，输出哈希一致（`693e3309`）。
+- 结论（现阶段）：NPU 路径可用且数值正确，小/中尺寸下单次 invoke 与 XNNPACK 相近
+  （XNNPACK 是强 CPU 实现；NPU 价值在释放 CPU、功耗，以及大计算量的 prefill/推理场景待测）。
+- 脚本：`scripts/npu_probe/build_chain2.py`、`build_big_fc_b16.py`、`build_big_fc.py`（int8）。
+
