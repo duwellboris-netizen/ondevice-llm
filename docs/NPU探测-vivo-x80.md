@@ -186,3 +186,17 @@ TFLite+NNAPI(NPU) vs XNNPACK(CPU)，int8 FC `2048→32768`（67M MAC，权重 67
 - NPU 编译（首次 create）约 3.2s/进程；之后 invoke 才计入上表。
 - 脚本：`scripts/npu_probe/build_fc_bench.py`（参数：out 文件 IN OUT B）。
 
+## 12. 单层 Transformer 组件 NNAPI 端到端 PoC（2026-12-27 续）
+
+- **PoC-A**（`scripts/npu_probe/poc_a.c`，fp32，单设备 neuron）：
+  RMSNorm(MEAN/SUB/MUL/ADD/SQRT/DIV) + SwiGLU FFN(3×FC + LOGISTIC + MUL) + 残差，共 16 op，
+  `mtk-neuron_shim` 全支持；编译 400 ms；**2.04 ms/iter**；与 C 朴素参考实现 max abs diff **1.8e-7**。
+- **PoC-B**（`scripts/npu_probe/poc_b.c`，fp32，混合设备 `{mtk-neuron_shim, nnapi-reference}`）：
+  Q/K/V(FC) + RESHAPE + TRANSPOSE + CONCAT(KV cache 与当前 token) + BATCH_MATMUL(QK^T, adjY) +
+  缩放 + SOFTMAX + BATCH_MATMUL(·V) + RESHAPE + Wo(FC)，共 12 op；
+  编译 460 ms；**4.07 ms/iter**（纯 CPU 参考 0.09 ms，小图下混合调度开销为主）；
+  与参考 max abs diff **2.0e-9**（纯 CPU 参考 2.8e-9）。
+- 注意：RESHAPE 是平铺重解释，`[CTX,H]` 缓存展成 `[NH,CTX,HD]` 前必须 TRANSPOSE `{1,0,2}`。
+- 结论：**单 token 解码步的全部组件均可在 NNAPI 图中表达并数值正确执行**（NPU 跑 FC/归一化/逐元素，
+  仅 BATCH_MATMUL 走 CPU 参考设备）。
+
