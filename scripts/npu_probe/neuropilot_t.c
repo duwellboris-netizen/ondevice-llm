@@ -1,8 +1,19 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <stdint.h>
 #include <string.h>
+#define _GNU_SOURCE
 #include <dlfcn.h>
+#include <sys/system_properties.h>
+
+// 仅本探针进程生效：对 ro.build.version.sdk 谎报 34，绕过库里的 Android16 门禁
+int __system_property_get(const char* name, char* value) {
+    static int (*real)(const char*, char*) = NULL;
+    if (!real) real = (int(*)(const char*, char*)) dlsym(RTLD_NEXT, "__system_property_get");
+    if (name && strcmp(name, "ro.build.version.sdk") == 0) { strcpy(value, "34"); return 2; }
+    return real ? real(name, value) : 0;
+}
 
 typedef int (*fn_opts_create)(void**);
 typedef int (*fn_opts_setint)(void*, int);
@@ -22,6 +33,8 @@ int main(int argc, char** argv) {
     int accel_flag = argc > 5 ? atoi(argv[5]) : -1;
     const char* variant = argc > 6 ? argv[6] : "create";
     int minsev = argc > 7 ? atoi(argv[7]) : -1;
+    const char* direct = argc > 8 ? argv[8] : "";
+    int iters = argc > 9 ? atoi(argv[9]) : 1;
     typedef int (*fn_setstr)(void*, const char*);
     void* nn = dlopen("libneuralnetworks.so", RTLD_NOW | RTLD_GLOBAL);
     printf("preload libneuralnetworks.so: %s\n", nn ? "OK" : dlerror());
@@ -67,6 +80,16 @@ int main(int argc, char** argv) {
         else printf("setAcceleratorName not found\n");
     }
 
+    if (strstr(direct, "patch")) {
+        Dl_info di; void* sym = dlsym(h, "ANeuroPilotTFLite_create");
+        if (sym && dladdr(sym, &di) && di.dli_fbase) {
+            volatile unsigned char* avail = (volatile unsigned char*)((char*)di.dli_fbase + 0x69be60);
+            printf("patch: base=%p avail@%p old=%d\n", di.dli_fbase, (void*)avail, *avail);
+            *avail = 1;
+        } else printf("patch: dladdr failed\n");
+    }
+    if (opts && strstr(direct, "nnapi")) { ((unsigned char*)opts)[2] = 1; printf("direct: opts[2]=1\n"); }
+    if (opts && strstr(direct, "force")) { ((unsigned char*)opts)[0x169] = 1; printf("direct: opts[0x169]=1\n"); }
     void* model = NULL;
     if (!strcmp(variant, "custom")) {
         typedef int (*fn4)(void**, const char*, void*, void*);
@@ -75,7 +98,8 @@ int main(int argc, char** argv) {
     } else if (!strcmp(variant, "advcustom")) {
         typedef int (*fn4)(void**, const char*, void*, void*);
         fn4 f = (fn4)dlsym(h, "ANeuroPilotTFLite_createAdvCustom");
-        rc = f ? f(&model, model_path, opts, NULL) : -99;
+        static void* emptyCustom[8] = {0};
+        rc = f ? f(&model, model_path, (void*)emptyCustom, opts) : -99;
     } else if (!strcmp(variant, "adv")) {
         typedef int (*fn4)(void**, const char*, void*, void*);
         fn4 f = (fn4)dlsym(h, "ANeuroPilotTFLite_createAdv");
@@ -104,15 +128,31 @@ int main(int argc, char** argv) {
         printf("\n");
     }
 
-    float in[8] = {1,1,1,1,1,1,1,1};
-    rc = setInput(model, 0, in, sizeof in);
-    printf("setInputTensorData rc=%d\n", rc);
+    int in_bytes = argc > 10 ? atoi(argv[10]) : 32;
+    int out_bytes = argc > 11 ? atoi(argv[11]) : 16;
+    unsigned char* inbuf = calloc(in_bytes, 1);
+    unsigned char* outbuf = calloc(out_bytes, 1);
+    if (in_bytes == 32 && out_bytes == 16) { float* fp=(float*)inbuf; for(int i=0;i<8;i++) fp[i]=1.0f; }
+    else if (strstr(direct, "f32")) { float* fp=(float*)inbuf; for(int i=0;i<in_bytes/4;i++) fp[i]=1.0f; }
+    else { for(int i=0;i<in_bytes;i++) inbuf[i]=(unsigned char)(100 + (i%50)); }
+    rc = setInput(model, 0, inbuf, in_bytes);
+    printf("setInputTensorData rc=%d (%d bytes)\n", rc, in_bytes);
+    struct timespec ts0, ts1; clock_gettime(CLOCK_MONOTONIC, &ts0);
     rc = invoke(model);
-    printf("invoke rc=%d\n", rc);
-    float out[4] = {0,0,0,0};
-    rc = getOut(model, 0, out, sizeof out);
-    printf("getOutputTensorData rc=%d  out=[%.3f, %.3f, %.3f, %.3f]  (expect [1, 2, 0, 3])\n",
-           rc, out[0], out[1], out[2], out[3]);
+    int nok = (rc == 0);
+    for (int it = 1; it < iters && rc == 0; it++) { rc = invoke(model); if (rc) break; else nok++; }
+    clock_gettime(CLOCK_MONOTONIC, &ts1);
+    double ms = ((ts1.tv_sec - ts0.tv_sec) * 1000.0 + (ts1.tv_nsec - ts0.tv_nsec) / 1e6) / (nok ? nok : 1);
+    printf("invoke rc=%d iters=%d avg=%.2f ms\n", rc, nok, ms);
+    rc = getOut(model, 0, outbuf, out_bytes);
+    if (out_bytes == 16) {
+        float* o = (float*)outbuf;
+        printf("getOutputTensorData rc=%d  out=[%.3f, %.3f, %.3f, %.3f]  (expect [1, 2, 0, 3])\n", rc, o[0], o[1], o[2], o[3]);
+    } else {
+        unsigned int sum = 0; for (int i=0;i<out_bytes;i++) sum = sum*31 + outbuf[i];
+        printf("getOutputTensorData rc=%d  out_bytes=%d  first8=%d,%d,%d,%d,%d,%d,%d,%d  hash=%08x\n", rc, out_bytes,
+               outbuf[0],outbuf[1],outbuf[2],outbuf[3],outbuf[4],outbuf[5],outbuf[6],outbuf[7], sum);
+    }
     if (freeModel) freeModel(model);
     if (Options_free && opts) Options_free(opts);
     return 0;

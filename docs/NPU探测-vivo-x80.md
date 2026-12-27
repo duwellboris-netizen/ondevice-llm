@@ -81,3 +81,34 @@ REDUCE_SUM/MEAN 需 3 个输入（含 keepDims）、BATCH_MATMUL 需 4 个输入
 - 下一步：继续找 Neuron delegate 的开启方式（如 `createCustom` 的正确参数、`setBlackWhiteListsOptions`、
   `setOperationCheckMode`，或直接沿 NNAPI 混合图路线：已证明 NNAPI 可把 FC/CONV 分给 `mtk-neuron_shim` 执行）。
 
+## 6. 突破：NPU 执行真正跑通（2026-12-27）
+
+在 Android 16（SDK 36）上，`libtflite_mtk.so` 的 NNAPI 路径被库内门禁关闭：
+- `0x4b65b8` 读取 `ro.build.version.sdk`，**SDK >= 36 直接置 NNAPI 不可用**（初始化提前返回，NNAPI 函数表未填充）；
+- 因此 `setAccelerationMode(1)` 报 `Nnapi is not available`，NNAPI delegate 路径会调到空函数指针崩溃。
+
+绕过方法（仅在独立测试进程里，安全可控）：
+1. **符号插桩**：测试程序导出 `__system_property_get`（`-Wl,--export-dynamic`），对 `ro.build.version.sdk` 返回 "34"，其余透传（`dlsym(RTLD_NEXT)`）。库重置初始化后 NNAPI 函数表完整填充，`useNNAPI: 1` 生效。
+2. **直接写 options 字节**：`((unsigned char*)opts)[2] = 1`（`useNNAPI`），绕过同样被门禁拦住的 `setAccelerationMode(1)`。
+3. `create(&model, path, opts, NULL)` → `setInputTensorData` → `invoke` → `getOutputTensorData`。
+
+结果（logcat 证据）：
+```
+Found interface mtk-neuron_shim (version = 5.1.1)
+BuildGraph, allowFp16PrecisionForFp32: 1 execParallel: 1 useNNAPI: 1
+Created TensorFlow Lite delegate for NNAPI.
+Added NNAPI Delegate
+Replacing 1 out of 1 node(s) with delegate (TfLiteNnapiDelegate) node
+ExecutionPlan::SimpleBody::finish: compilation finished successfully on mtk-neuron_shim
+```
+- tiny FC fp32 `[1,8]→[1,4]`：NPU 0.86 ms/次（XNNPACK 0.80 ms），输出 `[1,2,0,3]` 正确
+- 大 fp32 FC `[1,2048]×[8192,2048]`（33.5 MFLOP，`big_fc_fp32.tflite` 67MB）：
+  **NPU 2.69 ms/次 vs XNNPACK CPU 2.33 ms/次，输出哈希一致（`c953ba5e`）**
+- int8 FC 模型（`big_fc_int8.tflite`）被 NNAPI 拒：`ANEURALNETWORKS_BAD_DATA while adding operation`（待查，LLM 需要 int8，重要）
+
+注意事项：
+- 以上 hack 仅存在于测试进程；进 App 需在 App 进程内做受控 interpose（默认透传，仅调库期间覆盖）。
+- Android 16 上 NNAPI 被厂商库默认禁用；依赖此绕过属于未公开行为，需在目标机上充分回归。
+- `createAdvCustom(out, path, customOps, options)` 的参数顺序为 customOps 在 options 之前。
+- 脚本：`scripts/npu_probe/neuropilot_t.c`、`build_big_fc.py`、`build_big_fc_fp32.py`
+
