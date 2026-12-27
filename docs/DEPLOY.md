@@ -16,7 +16,7 @@ App 支持两种推理后端，启动时自动选择：
 
 | 项 | 版本 | 说明 |
 |---|---|---|
-| 手机 | Android 8.0+，arm64-v8a | 实测 Honor X60 GT（骁龙 8+ Gen 1 / Adreno 730 / 12 GB）、vivo X80（天玑 9000 / Mali-G710 / 12 GB / Android 16） |
+| 手机 | Android 8.0+，arm64-v8a | **目标机型：vivo X80（天玑 9000 / Mali-G710 / 12 GB / Android 16）**；Honor X60 GT（Adreno 730）为早期测试机 |
 | JDK | 17 | Gradle 需要 |
 | Android SDK | platform 35、build-tools 35.0.0 | |
 | NDK | 27.2.12479018 | 交叉编译 llama.cpp |

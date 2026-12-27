@@ -4,10 +4,10 @@
 主要文档：`README.md`（概览与结论）、`docs/DEPLOY.md`（构建部署）、`docs/USAGE.md`（用户使用教程）、
 `docs/实测记录-vivo-x80.md`（vivo X80 实测与排查）。
 
-## 两台测试设备
+## 目标设备
 
-- Honor X60 GT（骁龙 8+ Gen 1 / Adreno 730 / 12 GB）：Adreno + Turnip 加速视觉编码（构建需 `-PvqaBundledLoader=ON`）
-- vivo X80（天玑 9000 / Mali-G710 / 12 GB / Android 16）：系统 Vulkan，视觉编码走 CPU
+- **唯一开发目标：vivo X80**（V2183A / 天玑 9000 MT6983 / Mali-G710 / 12 GB / Android 16）。当前全 CPU：主模型与视觉编码都在 CPU；Mali 的 Vulkan 视觉编码实测慢 7.5×（弃用）；NPU（MediaTek APU）无成熟开放栈（ExecuTorch MediaTek 后端仅支持 D9300/D9400）。
+- Honor X60 GT（骁龙 8+ Gen 1 / Adreno 730）为早期测试机，仅作历史参考，不再作为开发目标。
 
 ## 操作手机
 

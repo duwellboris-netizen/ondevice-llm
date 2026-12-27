@@ -1,6 +1,6 @@
 # ondevice-llm
 
-端侧多模态 LLM 实验：在一台普通 Android 手机上跑 Qwen2.5-VL-3B，做本地「看图说话 / 视觉问答」，目标是最终做成自动拍照、本地推理的 App（对齐智能眼镜、机器人的视觉系统形态）。
+端侧多模态 LLM 实验：在 Android 手机（当前目标机型 vivo X80）上跑 Qwen2.5-VL-3B，做本地「看图说话 / 视觉问答」，目标是最终做成自动拍照、本地推理的 App（对齐智能眼镜、机器人的视觉系统形态）。
 
 ## 快速开始（不想编译？）
 
@@ -15,7 +15,8 @@
 
 | 项 | 配置 |
 |---|---|
-| 手机 | Honor X60 GT，骁龙 8+ Gen 1，Adreno 730，12 GB；vivo X80，天玑 9000，Mali-G710，12 GB，Android 16 |
+| 手机（主要开发机） | **vivo X80**（V2183A），天玑 9000（MT6983），Mali-G710，12 GB，Android 16 |
+| 早期测试机 | Honor X60 GT，骁龙 8+ Gen 1，Adreno 730，12 GB（历史数据保留，不再作为开发目标） |
 | 运行时 | App 内嵌 llama.cpp（JNI，Vulkan：Adreno 用 Turnip / Mali 用系统驱动，失败回退 CPU）；Termux + llama-server 作为 HTTP 回退 |
 | 模型 | Qwen2.5-VL-3B-Instruct Q4_K_M + mmproj Q8_0 |
 | 远程控制 | Windows ↔ ADB（USB）；Honor 另可用 SSH（Termux sshd 8022） |
