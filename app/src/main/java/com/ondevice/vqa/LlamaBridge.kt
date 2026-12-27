@@ -16,6 +16,7 @@ object LlamaBridge {
     external fun nativeInit(
         modelPath: String,
         mmprojPath: String,
+        draftPath: String,
         nCtx: Int,
         nThreads: Int,
         imageMinTokens: Int,

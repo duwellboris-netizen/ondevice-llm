@@ -22,3 +22,7 @@ metrics*.txt
 third_party/llama.cpp/
 app/.cxx/
 test*.jpg
+third_party/kleidiai-src/
+third_party/vulkan-android/
+third_party/Vulkan-Headers/
+third_party/SPIRV-Headers/

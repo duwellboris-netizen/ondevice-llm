@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var speechSwitch: Switch
 
     private var imageCapture: ImageCapture? = null
+    private var cameraProvider: ProcessCameraProvider? = null
     private var lastCapturedAt = ""
     private var busy = false
     private var continuous = false
@@ -120,10 +121,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun startCamera() {
+    private fun startCamera(autoCapture: Boolean = true) {
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             val provider = providerFuture.get()
+            cameraProvider = provider
             val preview = Preview.Builder().build().also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
@@ -136,8 +138,14 @@ class MainActivity : ComponentActivity() {
             provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
 
             // 预览稳定后自动拍第一帧
-            statusView.postDelayed({ captureAndAsk() }, 1200)
+            if (autoCapture) statusView.postDelayed({ captureAndAsk() }, 1200)
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    /** 推理期间停止预览，释放 cameraHAL 占用的 CPU（实测常驻 ~125% 一个大核）；推理完再恢复 */
+    private fun pauseCamera() {
+        cameraProvider?.unbindAll()
+        imageCapture = null
     }
 
     private fun captureAndAsk() {
@@ -181,6 +189,7 @@ class MainActivity : ComponentActivity() {
             snapshotBitmap = it
         }
         statusView.text = "拍摄于 $capturedAt · 推理中 (${jpeg.size / 1024} KB)"
+        pauseCamera()
         val started = SystemClock.elapsedRealtime()
         var ttft = -1L
         val answer = StringBuilder()
@@ -209,6 +218,7 @@ class MainActivity : ComponentActivity() {
                 Log.i(TAG, "done ttft=${ttft} total=${total} chars=${answer.length}")
                 runOnUiThread {
                     statusView.text = "拍摄于 $lastCapturedAt · 首字 ${ttft}ms | 总 ${total}ms | ${answer.length} 字"
+                    startCamera(autoCapture = false)
                     busy = false
                     scheduleNext()
                 }
@@ -218,6 +228,7 @@ class MainActivity : ComponentActivity() {
                 Log.e(TAG, "error total=${total}: ${e.message}")
                 runOnUiThread {
                     statusView.text = "引擎错误(${total}ms): ${e.message}"
+                    startCamera(autoCapture = false)
                     busy = false
                     scheduleNext()
                 }

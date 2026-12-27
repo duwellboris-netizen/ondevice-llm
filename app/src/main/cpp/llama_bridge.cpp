@@ -1,4 +1,4 @@
-// JNI 桥：llama.cpp (b12855) + mtmd 单图 VQA，CPU 后端。
+// JNI 桥：llama.cpp (b12855) + mtmd 单图 VQA，Vulkan（Turnip）优先，失败回退 CPU。
 // Java 侧 LlamaBridge.kt 调用；回调 onFirstToken / onDelta(byte[]) 在推理线程上。
 #include <jni.h>
 #include <android/log.h>
@@ -6,10 +6,19 @@
 #include <string>
 #include <vector>
 #include <cstring>
+#include <cstdlib>
 #include <cstdio>
 #include <chrono>
+#include <exception>
+#include <memory>
+
+#include <dlfcn.h>
+#include <unistd.h>
+#include <sys/system_properties.h>
+#include <sched.h>
 
 #include "ggml.h"
+#include "ggml-backend.h"
 
 #include "llama.h"
 #include "mtmd.h"
@@ -18,6 +27,9 @@
 #define LOG_TAG "LlamaJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+// Turnip 的 WSI 桩库锚点（保证 libturnip_wsi_stub.so 在 libvqa.so 的 DT_NEEDED 里）
+extern "C" void turnip_wsi_stub_anchor(void);
 
 namespace {
 
@@ -29,6 +41,18 @@ struct Session {
     jclass listener_cls = nullptr;
     jmethodID first_mid = nullptr;
     jmethodID delta_mid = nullptr;
+
+    // 投机解码：0.5B draft 模型（可选）
+    llama_model * draft_model = nullptr;
+    llama_context * draft_ctx = nullptr;
+    std::vector<llama_token> draft_prompt;        // 只含文本 token，跳过图像占位
+    std::vector<llama_token> draft_prompt_cache;  // 上次已喂给 draft 的 prompt，相同则复用 KV
+    bool spec = false;
+    int n_draft = 4;
+    llama_token image_pad_id = -1;  // 图像占位 token，draft 用它对齐位置
+    int draft_prompt_len = 0;
+    int draft_len = 0;
+    llama_batch_ext * draft_batch = nullptr;
 };
 
 // llama/ggml 默认写 stderr（Android 上看不到），转发到 logcat
@@ -86,44 +110,423 @@ int argmax(const float * v, int n) {
     return best;
 }
 
+// 调试调参：adb shell setprop debug.vqa.<name> <值>（App 重启生效）
+int prop_int(const char * name, int def) {
+    char buf[PROP_VALUE_MAX] = {0};
+    if (__system_property_get(name, buf) > 0) {
+        int v = atoi(buf);
+        if (v != 0) return v;
+    }
+    return def;
+}
+
+// 调试：把推理线程绑到指定 CPU 核，如 debug.vqa.affinity "4-7" 或 "7"（大核 4-6=A710, 7=X2）。
+// 在 nativeInit 开头调用；之后创建的 llama/mtmd 线程池线程会继承该亲和性。
+void apply_affinity_prop() {
+    char buf[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("debug.vqa.affinity", buf) <= 0 || buf[0] == '\0') return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int added = 0;
+    const std::string s(buf);
+    size_t i = 0;
+    while (i < s.size()) {
+        size_t j = s.find(',', i);
+        if (j == std::string::npos) j = s.size();
+        const std::string part = s.substr(i, j - i);
+        const size_t dash = part.find('-');
+        if (dash == std::string::npos) {
+            int c = atoi(part.c_str());
+            if (c >= 0 && c < CPU_SETSIZE) { CPU_SET(c, &set); added++; }
+        } else {
+            int a = atoi(part.substr(0, dash).c_str());
+            int b = atoi(part.substr(dash + 1).c_str());
+            for (int c = a; c <= b && c < CPU_SETSIZE; c++) { CPU_SET(c, &set); added++; }
+        }
+        i = j + 1;
+    }
+    if (added > 0) {
+        int rc = sched_setaffinity(0, sizeof(set), &set);
+        LOGI("affinity: set \"%s\" (%d cpus) rc=%d", buf, added, rc);
+    }
+}
+
+// 非 Adreno（Mali 等）GPU 的系统 Vulkan 驱动完整可用，直接用系统 loader/驱动，不碰 Turnip。
+bool is_adreno_gpu() {
+    char buf[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("ro.hardware.vulkan", buf) > 0) {
+        if (strstr(buf, "adreno")) return true;
+        if (strstr(buf, "mali") || strstr(buf, "immortalis")) return false;
+    }
+    if (__system_property_get("ro.hardware.egl", buf) > 0 && strstr(buf, "adreno")) return true;
+    return access("/sys/class/kgsl", F_OK) == 0;
+}
+
+// 让 Vulkan loader 加载随 APK 打包的 Turnip 驱动（系统 Adreno 驱动只有 Vulkan 1.1，
+// ggml 的量化 shader 编不过）。libvqa.so 从 nativeLibraryDir 加载，dladdr 能反推出目录。
+void setup_vulkan_env() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    if (!is_adreno_gpu()) {
+        char buf[PROP_VALUE_MAX] = {0};
+        __system_property_get("ro.hardware.vulkan", buf);
+        LOGI("VK: 非 Adreno GPU (vulkan=%s)，使用系统 Vulkan 驱动", buf);
+        return;
+    }
+    turnip_wsi_stub_anchor();
+    if (getenv("VK_ICD_FILENAMES") || getenv("VK_DRIVER_FILES")) return;
+
+    Dl_info info{};
+    if (!dladdr((void *) &setup_vulkan_env, &info) || !info.dli_fname) {
+        LOGE("VK: dladdr 失败，无法定位 nativeLibraryDir");
+        return;
+    }
+    std::string dir = info.dli_fname;
+    const size_t slash = dir.rfind('/');
+    if (slash == std::string::npos) return;
+    dir.resize(slash);
+
+    const std::string icd = dir + "/libvulkan_freedreno.so";
+    if (access(icd.c_str(), R_OK) != 0) {
+        LOGE("VK: 找不到 Turnip ICD: %s（回退系统驱动）", icd.c_str());
+        return;
+    }
+    // ICD 由 loader 在自己的 namespace 里 dlopen，找不到 libvqa.so 的局部依赖；
+    // 桩库必须以 RTLD_GLOBAL 提前进全局符号表，ICD 的 BIND_NOW 才能解析 WSI 符号。
+    const std::string stub = dir + "/libturnip_wsi_stub.so";
+    dlerror();
+    void * stub_h = dlopen(stub.c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if (!stub_h) {
+        const char * err = dlerror();
+        LOGE("VK: 加载 WSI 桩失败: %s", err ? err : "?");
+    }
+
+    // 通用 loader 只认 JSON manifest（library_path 绝对路径），裸 .so 路径不加载
+    const std::string manifest = "/data/data/com.ondevice.vqa/files/freedreno_icd.json";
+    bool manifest_ok = false;
+    if (FILE * mf = fopen(manifest.c_str(), "w")) {
+        fprintf(mf,
+                "{\"file_format_version\":\"1.0.1\",\"ICD\":{"
+                "\"library_path\":\"%s\",\"api_version\":\"1.4.363\",\"library_arch\":\"64\"}}\n",
+                icd.c_str());
+        fclose(mf);
+        manifest_ok = true;
+        setenv("VK_ICD_FILENAMES", manifest.c_str(), 1);
+        setenv("VK_DRIVER_FILES", manifest.c_str(), 1);
+    } else {
+        LOGE("VK: 写 manifest 失败，退回 .so 路径");
+        setenv("VK_ICD_FILENAMES", icd.c_str(), 1);
+    }
+    LOGI("VK: Turnip ICD=%s manifest=%s", icd.c_str(), manifest_ok ? "ok" : "fallback");
+}
+
+// GPU 加载抛异常时回退 CPU；llama.cpp 的 Vulkan 错误是 C++ 异常，不接住会 terminate
+llama_model * load_model(const std::string & path, int n_gpu_layers, const char * tag, bool cpu_only = false) {
+    try {
+        auto p = llama_model_default_params();
+        p.n_gpu_layers = n_gpu_layers;
+        // 只让主模型看 CPU 设备：Vulkan 注册后即使 ngl=0，llama 仍会把权重放进
+        // Vulkan_Host 缓冲，小 batch prefill 反而比纯 CPU 慢
+        ggml_backend_dev_t cpu_devs[2] = { ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), nullptr };
+        if (cpu_only) p.devices = cpu_devs;
+        llama_model * m = llama_model_load_from_file(path.c_str(), p);
+        if (!m) LOGE("%s: 加载失败 (ngl=%d): %s", tag, n_gpu_layers, path.c_str());
+        return m;
+    } catch (const std::exception & e) {
+        LOGE("%s: 异常 (ngl=%d): %s", tag, n_gpu_layers, e.what());
+        return nullptr;
+    } catch (...) {
+        LOGE("%s: 未知异常 (ngl=%d)", tag, n_gpu_layers);
+        return nullptr;
+    }
+}
+
+// 流式输出：token → UTF-8，凑齐完整字符再回调 Java
+struct Emitter {
+    JNIEnv * env = nullptr;
+    Session * s = nullptr;
+    jobject listener = nullptr;
+    std::string pending;
+    bool first_sent = false;
+    bool eog = false;
+    int count = 0;
+    int max_tokens = 0;
+
+    void bytes(const std::string & text) {
+        jbyteArray arr = env->NewByteArray((jsize) text.size());
+        if (!arr) return;
+        env->SetByteArrayRegion(arr, 0, (jsize) text.size(), (const jbyte *) text.data());
+        env->CallVoidMethod(listener, s->delta_mid, arr);
+        env->DeleteLocalRef(arr);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+
+    // 返回 false 表示已到 EOG / 输出上限
+    bool token(llama_token tok) {
+        if (llama_vocab_is_eog(s->vocab, tok)) { eog = true; return false; }
+        if (count >= max_tokens) return false;
+        count++;
+        char buf[256];
+        int n = llama_token_to_piece(s->vocab, tok, buf, sizeof(buf), 0, true);
+        if (n > 0) {
+            pending.append(buf, (size_t) n);
+            size_t complete = utf8_complete_len(pending);
+            if (complete > 0) {
+                if (!first_sent) {
+                    first_sent = true;
+                    env->CallVoidMethod(listener, s->first_mid);
+                    if (env->ExceptionCheck()) env->ExceptionClear();
+                }
+                bytes(pending.substr(0, complete));
+                pending.erase(0, complete);
+            }
+        }
+        return count < max_tokens;
+    }
+
+    void flush() {
+        if (pending.empty()) return;
+        if (!first_sent) {
+            first_sent = true;
+            env->CallVoidMethod(listener, s->first_mid);
+            if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+        bytes(pending);
+        pending.clear();
+    }
+};
+
+// draft 模型前进一步，返回 logits；失败返回 nullptr
+float * draft_step(Session * s, llama_token tok, llama_pos pos) {
+    llama_batch_ext_clear(s->draft_batch);
+    int32_t idx = llama_batch_ext_add_token(s->draft_batch, 0, tok);
+    if (idx < 0) return nullptr;
+    llama_batch_ext_set_pos(s->draft_batch, idx, &pos);
+    llama_batch_ext_set_output_logits(s->draft_batch, idx, true);
+    if (llama_process(s->draft_ctx, LLAMA_PROCESS_TYPE_DECODE, s->draft_batch) != 0) return nullptr;
+    return llama_get_logits_ith(s->draft_ctx, -1);
+}
+
+// 把 draft 的文本 prompt 一次喂完（跨帧复用，只在问题变化时重做）
+bool draft_prefill(Session * s) {
+    llama_memory_clear(llama_get_memory(s->draft_ctx), true);
+    const int n = (int) s->draft_prompt.size();
+    int i = 0;
+    while (i < n) {
+        llama_batch_ext_clear(s->draft_batch);
+        int added = 0;
+        for (; i < n && added < 32; i++, added++) {
+            int32_t idx = llama_batch_ext_add_token(s->draft_batch, 0, s->draft_prompt[(size_t) i]);
+            if (idx < 0) return false;
+            llama_pos pos = (llama_pos) i;
+            llama_batch_ext_set_pos(s->draft_batch, idx, &pos);
+        }
+        if (llama_process(s->draft_ctx, LLAMA_PROCESS_TYPE_DECODE, s->draft_batch) != 0) return false;
+    }
+    s->draft_prompt_len = n;
+    s->draft_len = n;
+    return true;
+}
+
+// 贪心投机解码：draft 提议 K 个 token，目标模型一次验证
+int generate_speculative(Session * s, JNIEnv * env, jobject listener,
+                         const float * first_logits, llama_pos n_past,
+                         int max_tokens, int * n_proposed, int * n_accepted) {
+    const int n_vocab = llama_vocab_n_tokens(s->vocab);
+    const int K = s->n_draft;
+    Emitter out;
+    out.env = env;
+    out.s = s;
+    out.listener = listener;
+    out.max_tokens = max_tokens;
+
+    llama_memory_t tmem = llama_get_memory(s->lctx);
+    llama_memory_t dmem = llama_get_memory(s->draft_ctx);
+
+    // 每帧把 draft 恢复到 prompt 长度（图像内容不进 draft）
+    if (s->draft_prompt != s->draft_prompt_cache) {
+        if (!draft_prefill(s)) return -1;
+        s->draft_prompt_cache = s->draft_prompt;
+        LOGI("draft prefill: %zu tokens", s->draft_prompt.size());
+    } else {
+        llama_memory_seq_rm(dmem, 0, s->draft_prompt_len, -1);
+        s->draft_len = s->draft_prompt_len;
+    }
+
+    std::unique_ptr<llama_batch_ext, void (*)(llama_batch_ext *)> tb(
+        llama_batch_ext_init(s->lctx), llama_batch_ext_free);
+    if (!tb) return -1;
+
+    llama_pos P = n_past;
+    llama_token pending = (llama_token) argmax(first_logits, n_vocab);
+    if (!out.token(pending)) return out.count;
+    int generated = out.count;
+
+    int proposed_total = 0, accepted_total = 0;
+    std::vector<llama_token> draft;
+    draft.reserve((size_t) K);
+
+    while (generated < max_tokens) {
+        if (P + K + 2 >= (llama_pos) llama_n_ctx(s->lctx) - 4) break;
+
+        // draft 先吃下 pending，再提议 K 个 token
+        float * dl = draft_step(s, pending, (llama_pos) s->draft_len);
+        if (!dl) return -1;
+        s->draft_len++;
+        draft.clear();
+        for (int i = 0; i < K; i++) {
+            llama_token tok = (llama_token) argmax(dl, n_vocab);
+            draft.push_back(tok);
+            if (llama_vocab_is_eog(s->vocab, tok)) break;
+            dl = draft_step(s, tok, (llama_pos) s->draft_len);
+            if (!dl) return -1;
+            s->draft_len++;
+        }
+        const int k = (int) draft.size();
+        proposed_total += k;
+
+        // 目标模型一次评估 [pending, d1..dk]
+        llama_batch_ext_clear(tb.get());
+        std::vector<int32_t> idxs;
+        idxs.reserve((size_t) k + 1);
+        auto add = [&](llama_token tok, llama_pos pos) -> bool {
+            int32_t idx = llama_batch_ext_add_token(tb.get(), 0, tok);
+            if (idx < 0) return false;
+            llama_batch_ext_set_pos(tb.get(), idx, &pos);
+            llama_batch_ext_set_output_logits(tb.get(), idx, true);
+            idxs.push_back(idx);
+            return true;
+        };
+        if (!add(pending, P)) return -1;
+        for (int i = 0; i < k; i++) if (!add(draft[(size_t) i], P + 1 + i)) return -1;
+        if (llama_process(s->lctx, LLAMA_PROCESS_TYPE_DECODE, tb.get()) != 0) return -1;
+
+        // 验证：第 i 个 logits 预测 draft[i]
+        int A = 0;
+        while (A < k) {
+            const float * lg = llama_get_logits_ith(s->lctx, idxs[(size_t) A]);
+            if (!lg) break;
+            llama_token pred = (llama_token) argmax(lg, n_vocab);
+            if (pred != draft[(size_t) A]) break;
+            A++;
+        }
+        accepted_total += A;
+
+        // 输出已接受的 draft
+        bool stop = false;
+        for (int i = 0; i < A; i++) {
+            if (!out.token(draft[(size_t) i])) { stop = true; break; }
+        }
+        if (stop) { generated = out.count; break; }
+
+        // 校正 token / 全部接受后的 bonus
+        llama_token next;
+        if (A < k) {
+            const float * lg = llama_get_logits_ith(s->lctx, idxs[(size_t) A]);
+            if (!lg) return -1;
+            next = (llama_token) argmax(lg, n_vocab);
+        } else {
+            const float * lg = llama_get_logits_ith(s->lctx, idxs[(size_t) k]);
+            if (!lg) return -1;
+            next = (llama_token) argmax(lg, n_vocab);
+        }
+
+        // 目标 KV 只保留 pending + 已接受 draft；draft KV 同样回滚
+        llama_pos P_new = P + 1 + A;
+        llama_memory_seq_rm(tmem, 0, P_new, -1);
+        int dkeep = s->draft_prompt_len + 1 + A;
+        llama_memory_seq_rm(dmem, 0, dkeep, -1);
+        s->draft_len = dkeep;
+        P = P_new;
+
+        generated = out.count;
+        pending = next;
+        if (!out.token(pending)) break;
+        generated = out.count;
+    }
+
+    out.flush();
+    if (n_proposed) *n_proposed = proposed_total;
+    if (n_accepted) *n_accepted = accepted_total;
+    return out.count;
+}
+
 } // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_ondevice_vqa_LlamaBridge_nativeInit(JNIEnv * env, jclass,
-                                             jstring jmodel, jstring jmmproj,
+                                             jstring jmodel, jstring jmmproj, jstring jdraft,
                                              jint n_ctx, jint n_threads,
                                              jint img_min_tokens, jint img_max_tokens) {
     const std::string model_path = jstr(env, jmodel);
     const std::string mmproj_path = jstr(env, jmmproj);
+    const std::string draft_path = jstr(env, jdraft);
+
+    try {
+    setup_vulkan_env();
 
     llama_log_set(android_log_cb, nullptr);
     mtmd_helper_log_set(android_log_cb, nullptr);
     llama_backend_init();
+    apply_affinity_prop();
 
-    auto mparams = llama_model_default_params();
-    mparams.n_gpu_layers = 0;
-
-    auto * model = llama_model_load_from_file(model_path.c_str(), mparams);
+    // 只把视觉编码器放 GPU：小 batch 文本 prefill 与解码在 CPU 上更快
+    auto * model = load_model(model_path, 0, "CPU", true);
+    if (!model) model = load_model(model_path, 0, "CPU", false);
     if (!model) { LOGE("load model failed: %s", model_path.c_str()); return 0; }
 
     auto cparams = llama_context_default_params();
-    cparams.n_ctx = (uint32_t) n_ctx;
-    cparams.n_batch = 512;
-    cparams.n_ubatch = 256;
-    cparams.n_threads = n_threads;
-    cparams.n_threads_batch = n_threads;
+    cparams.n_ctx = (uint32_t) prop_int("debug.vqa.ctx", n_ctx);
+    cparams.n_batch = (uint32_t) prop_int("debug.vqa.nbatch", 512);
+    cparams.n_ubatch = (uint32_t) prop_int("debug.vqa.ubatch", 256);
+    cparams.n_threads = prop_int("debug.vqa.threads", n_threads);
+    cparams.n_threads_batch = prop_int("debug.vqa.threads_batch", cparams.n_threads);
+    {
+        char fa[PROP_VALUE_MAX] = {0};
+        if (__system_property_get("debug.vqa.flash", fa) > 0 && fa[0] != '\0') {
+            cparams.flash_attn_type = strcmp(fa, "0") == 0 ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_ENABLED;
+        }
+    }
+    LOGI("cparams: ctx=%u batch=%u ubatch=%u threads=%d threads_batch=%d flash=%d",
+         cparams.n_ctx, cparams.n_batch, cparams.n_ubatch, cparams.n_threads,
+         cparams.n_threads_batch, (int) cparams.flash_attn_type);
 
     auto * lctx = llama_init_from_model(model, cparams);
     if (!lctx) { LOGE("init context failed"); llama_model_free(model); return 0; }
 
     auto vparams = mtmd_context_params_default();
-    vparams.use_gpu = false;
+    // 视觉编码器放 GPU 只对 Adreno（Turnip）有益（实测 8.1s→2.5s）；
+    // Mali-G710 实测反而慢 8 倍（4.3s→36s，无 int dot/matrix cores），所以非 Adreno 默认用 CPU。
+    // 调试：adb shell setprop debug.vqa.vision_gpu 1 可强制 GPU（重启 App 生效）。
+    char vgpu[PROP_VALUE_MAX] = {0};
+    const bool force_gpu = __system_property_get("debug.vqa.vision_gpu", vgpu) > 0 && strcmp(vgpu, "1") == 0;
+    vparams.use_gpu = is_adreno_gpu() || force_gpu;
+    LOGI("vision encoder backend: %s (adreno=%d force_prop=%d)", vparams.use_gpu ? "GPU" : "CPU", (int) is_adreno_gpu(), (int) force_gpu);
     vparams.print_timings = true;
     vparams.n_threads = n_threads;
     vparams.image_min_tokens = img_min_tokens;
     vparams.image_max_tokens = img_max_tokens;
 
-    auto * mctx = mtmd_init_from_file(mmproj_path.c_str(), model, vparams);
+    mtmd_context * mctx = nullptr;
+    try {
+        mctx = mtmd_init_from_file(mmproj_path.c_str(), model, vparams);
+    } catch (const std::exception & e) {
+        LOGE("视觉编码器 GPU 异常: %s", e.what());
+    } catch (...) {
+        LOGE("视觉编码器 GPU 未知异常");
+    }
+    if (!mctx) {
+        LOGE("视觉编码器 GPU 初始化失败，回退 CPU: %s", mmproj_path.c_str());
+        vparams.use_gpu = false;
+        try {
+            mctx = mtmd_init_from_file(mmproj_path.c_str(), model, vparams);
+        } catch (const std::exception & e) {
+            LOGE("视觉编码器 CPU 异常: %s", e.what());
+        } catch (...) {
+            LOGE("视觉编码器 CPU 未知异常");
+        }
+    }
     if (!mctx) { LOGE("load mmproj failed: %s", mmproj_path.c_str()); llama_free(lctx); llama_model_free(model); return 0; }
 
     auto * s = new Session();
@@ -131,6 +534,39 @@ Java_com_ondevice_vqa_LlamaBridge_nativeInit(JNIEnv * env, jclass,
     s->lctx = lctx;
     s->mctx = mctx;
     s->vocab = llama_model_get_vocab(model);
+
+    // draft 位置对齐：图像 chunk 在目标里占若干个位置，draft 用 image_pad 占位
+    {
+        const char * pad = "<|image_pad|>";
+        llama_token t[4];
+        int n = llama_tokenize(s->vocab, pad, (int32_t) strlen(pad), t, 4, false, true);
+        if (n == 1) s->image_pad_id = t[0];
+        LOGI("image_pad token id=%d", s->image_pad_id);
+    }
+
+    // 投机解码：draft 模型只跑 CPU；词表必须与目标模型一致
+    if (!draft_path.empty()) {
+        s->draft_model = load_model(draft_path, 0, "DRAFT", true);
+        if (s->draft_model) {
+            auto dparams = llama_context_default_params();
+            dparams.n_ctx = 512;
+            dparams.n_batch = 32;
+            dparams.n_ubatch = 32;
+            dparams.n_threads = n_threads;
+            dparams.n_threads_batch = n_threads;
+            s->draft_ctx = llama_init_from_model(s->draft_model, dparams);
+            const llama_vocab * dv = llama_model_get_vocab(s->draft_model);
+            const int nv_t = llama_vocab_n_tokens(s->vocab);
+            const int nv_d = llama_vocab_n_tokens(dv);
+            if (s->draft_ctx && nv_t == nv_d) {
+                s->draft_batch = llama_batch_ext_init(s->draft_ctx);
+                s->spec = s->draft_batch != nullptr;
+                LOGI("draft ready: %s vocab=%d spec=%d", draft_path.c_str(), nv_d, (int) s->spec);
+            } else {
+                LOGE("draft 不可用: ctx=%p vocab target=%d draft=%d", (void *) s->draft_ctx, nv_t, nv_d);
+            }
+        }
+    }
 
     jclass cls = env->FindClass("com/ondevice/vqa/LlamaBridge$Listener");
     if (cls) {
@@ -140,6 +576,12 @@ Java_com_ondevice_vqa_LlamaBridge_nativeInit(JNIEnv * env, jclass,
     }
     LOGI("engine ready ctx=%d threads=%d img_tokens=%d..%d", n_ctx, n_threads, img_min_tokens, img_max_tokens);
     return (jlong) s;
+    } catch (const std::exception & e) {
+        LOGE("nativeInit 异常: %s", e.what());
+    } catch (...) {
+        LOGE("nativeInit 未知异常");
+    }
+    return 0;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -147,6 +589,9 @@ Java_com_ondevice_vqa_LlamaBridge_nativeFree(JNIEnv * env, jclass, jlong handle)
     auto * s = (Session *) handle;
     if (!s) return;
     if (s->listener_cls) env->DeleteGlobalRef(s->listener_cls);
+    if (s->draft_batch) llama_batch_ext_free(s->draft_batch);
+    if (s->draft_ctx) llama_free(s->draft_ctx);
+    if (s->draft_model) llama_model_free(s->draft_model);
     mtmd_free(s->mctx);
     llama_free(s->lctx);
     llama_model_free(s->model);
@@ -170,6 +615,7 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
     std::vector<unsigned char> rgb((size_t) rgb_len);
     env->GetByteArrayRegion(jrgb, 0, rgb_len, (jbyte *) rgb.data());
 
+    try {
     const std::string prompt = jstr(env, jprompt);
     const double t0 = now_ms();
 
@@ -208,9 +654,21 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
     llama_memory_clear(llama_get_memory(s->lctx), true);
 
     llama_pos n_past = 0;
+    s->draft_prompt.clear();
     const size_t n_chunks = mtmd_input_chunks_size(chunks);
     for (size_t ci = 0; ci < n_chunks && rc == 0; ci++) {
         const mtmd_input_chunk * ch = mtmd_input_chunks_get(chunks, ci);
+        // 收集文本 chunk 的 token，作为 draft 模型的上下文（图像内容不进 draft）
+        if (mtmd_input_chunk_get_type(ch) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+            size_t n_txt = 0;
+            const llama_token * txt = mtmd_input_chunk_get_tokens_text(ch, &n_txt);
+            if (txt) s->draft_prompt.insert(s->draft_prompt.end(), txt, txt + n_txt);
+        } else if (mtmd_input_chunk_get_type(ch) == MTMD_INPUT_CHUNK_TYPE_IMAGE &&
+                   s->image_pad_id >= 0) {
+            // 图像在目标模型中占 n_pos 个位置；draft 用 image_pad 占位保持位置对齐
+            const size_t n_pos = mtmd_input_chunk_get_n_pos(ch);
+            s->draft_prompt.insert(s->draft_prompt.end(), n_pos, s->image_pad_id);
+        }
         const double t_chunk = now_ms();
         LOGI("chunk %zu: type=%d tokens=%zu pos=%zu", ci, (int) mtmd_input_chunk_get_type(ch),
              mtmd_input_chunk_get_n_tokens(ch), (size_t) mtmd_input_chunk_get_n_pos(ch));
@@ -227,10 +685,33 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
     LOGI("prompt eval %.0f ms (n_past=%d)", t_prompt - t_tok, (int) n_past);
 
     const int n_vocab = llama_vocab_n_tokens(s->vocab);
-    llama_batch_ext * batch = llama_batch_ext_init(s->lctx);
-
     int generated = 0;
     bool ok = true;
+
+    // 投机解码：0.5B draft 提议，3B 目标模型批量验证
+    if (s->spec) {
+        int proposed = 0, accepted = 0;
+        const float * first_logits = llama_get_logits_ith(s->lctx, -1);
+        generated = generate_speculative(s, env, listener, first_logits, n_past, max_tokens,
+                                         &proposed, &accepted);
+        if (generated < 0) {
+            LOGE("投机解码失败，本轮关闭 spec");
+            s->spec = false;
+            ok = false;
+        } else {
+            LOGI("spec: %d tokens, accept %d/%d (%.0f%%)", generated, accepted, proposed,
+                 proposed > 0 ? 100.0 * accepted / proposed : 0.0);
+        }
+        llama_memory_clear(llama_get_memory(s->lctx), true);
+        const double t_end = now_ms();
+        LOGI("describe done: %d tokens, decode %.0f ms (%.1f ms/tok), total %.0f ms, ok=%d spec=1",
+             generated, t_end - t_prompt, generated > 0 ? (t_end - t_prompt) / generated : 0.0,
+             t_end - t0, (int) ok);
+        return ok ? JNI_TRUE : JNI_FALSE;
+    }
+
+    llama_batch_ext * batch = llama_batch_ext_init(s->lctx);
+
     for (int i = 0; i < max_tokens; i++) {
         const float * logits = llama_get_logits_ith(s->lctx, -1);
         if (!logits) { LOGE("no logits at step %d", i); ok = false; break; }
@@ -262,10 +743,14 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
         llama_pos pos = n_past++;
         llama_batch_ext_set_pos(batch, idx, &pos);
         llama_batch_ext_set_output_logits(batch, idx, true);
+        const double t_tok = now_ms();
         if (llama_process(s->lctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
             LOGE("decode failed at token %d", i);
             ok = false;
             break;
+        }
+        if (prop_int("debug.vqa.verbose", 0)) {
+            LOGI("tok %d: %.1f ms (n_past=%d)", generated, now_ms() - t_tok, (int) n_past);
         }
         if (n_past >= (llama_pos) llama_n_ctx(s->lctx) - 4) break;
     }
@@ -285,4 +770,10 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
          generated, t_end - t_prompt, generated > 0 ? (t_end - t_prompt) / generated : 0.0,
          t_end - t0, (int) ok);
     return ok ? JNI_TRUE : JNI_FALSE;
+    } catch (const std::exception & e) {
+        LOGE("nativeDescribe 异常: %s", e.what());
+    } catch (...) {
+        LOGE("nativeDescribe 未知异常");
+    }
+    return JNI_FALSE;
 }

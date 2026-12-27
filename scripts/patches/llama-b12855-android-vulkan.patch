@@ -1,0 +1,143 @@
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index 0bfefc3..1248750 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -778,7 +778,7 @@ static void ggml_vk_create_pipeline_func(vk_device& device, vk_pipeline& pipelin
+     try {
+         pipeline->pipeline = device->device.createComputePipeline(VK_NULL_HANDLE, compute_pipeline_create_info).value;
+     } catch (const vk::SystemError& e) {
+-        std::cerr << "ggml_vulkan: compute pipeline creation failed for " << pipeline->name << ": " << e.what() << std::endl;
++        GGML_LOG_ERROR("ggml_vulkan: compute pipeline creation failed for %s: %s\n", pipeline->name.c_str(), e.what());
+         throw;
+     }
+ 
+@@ -5180,6 +5180,12 @@ vk_device ggml_vk_get_device(size_t idx) {
+ 
+         device->shader_int64 = device_features2.features.shaderInt64;
+         device->buffer_device_address = vk12_features.bufferDeviceAddress;
++        // Android/Adreno 系统驱动常只报 Vulkan 1.1：bufferDeviceAddress 特性经 KHR 扩展暴露，
++        // 但 ggml 没有启用该扩展，核心入口 vkGetBufferDeviceAddress 为 null，会直接断言崩溃。
++        // 1.1 设备上关闭 BDA，走 shader_int64 的回退路径（功能不变，仅少一条快路径）。
++        if (device->properties.apiVersion < VK_API_VERSION_1_2) {
++            device->buffer_device_address = false;
++        }
+         device->vulkan_memory_model = vk12_features.vulkanMemoryModel;
+         device->shader_clock = shader_clock_support && shader_clock_features.shaderDeviceClock;
+ 
+@@ -5336,6 +5342,23 @@ vk_device ggml_vk_get_device(size_t idx) {
+ 
+         device_extensions.push_back("VK_KHR_16bit_storage");
+ 
++        // 系统 Adreno 驱动（Honor ROM）只报 Vulkan 1.1：timeline semaphore 是 1.2 核心功能，
++        // 必须显式启用 VK_KHR_timeline_semaphore，loader 才会把核心名 vkWaitSemaphores 映射到 KHR 入口。
++        if (device->properties.apiVersion < VK_API_VERSION_1_2 && vk12_features.timelineSemaphore) {
++            device_extensions.push_back("VK_KHR_timeline_semaphore");
++        }
++
++        // shader 里的 StorageBuffer8BitAccess / Int8 在 1.1 上要靠 KHR 扩展；
++        // 不启用的话驱动会把使用 8-bit storage 的 matmul pipeline 直接拒绝（ErrorUnknown）
++        if (device->properties.apiVersion < VK_API_VERSION_1_2) {
++            if (vk12_features.storageBuffer8BitAccess) {
++                device_extensions.push_back("VK_KHR_8bit_storage");
++            }
++            if (vk12_features.shaderInt8) {
++                device_extensions.push_back("VK_KHR_shader_float16_int8");
++            }
++        }
++
+ #ifdef GGML_VULKAN_VALIDATE
+         device_extensions.push_back("VK_KHR_shader_non_semantic_info");
+ #endif
+@@ -5467,9 +5490,37 @@ vk_device ggml_vk_get_device(size_t idx) {
+             .setFlags(vk::DeviceCreateFlags())
+             .setQueueCreateInfos(device_queue_create_infos)
+             .setPEnabledExtensionNames(device_extensions);
++        // Vulkan 1.1 设备上 VkPhysicalDeviceVulkan12Features 不生效（驱动会忽略），
++        // 必须改用各 KHR 扩展自己的特性结构体，否则 shader 里用到的 Int8 / 8-bit storage
++        // 实际未启用，Adreno 编译器会报 "Failed to link shaders"。
++        VkPhysicalDeviceShaderFloat16Int8FeaturesKHR vqa_sf16i8_features{};
++        VkPhysicalDevice8BitStorageFeaturesKHR vqa_s8_features{};
++        VkPhysicalDeviceTimelineSemaphoreFeaturesKHR vqa_ts_features{};
++        if (device->properties.apiVersion < VK_API_VERSION_1_2) {
++            vqa_sf16i8_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR;
++            vqa_sf16i8_features.pNext = nullptr;
++            vqa_sf16i8_features.shaderFloat16 = vk12_features.shaderFloat16;
++            vqa_sf16i8_features.shaderInt8 = vk12_features.shaderInt8;
++            vqa_s8_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES_KHR;
++            vqa_s8_features.pNext = nullptr;
++            vqa_s8_features.storageBuffer8BitAccess = vk12_features.storageBuffer8BitAccess;
++            vqa_s8_features.uniformAndStorageBuffer8BitAccess = vk12_features.uniformAndStorageBuffer8BitAccess;
++            vqa_s8_features.storagePushConstant8 = vk12_features.storagePushConstant8;
++            vqa_ts_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR;
++            vqa_ts_features.pNext = nullptr;
++            vqa_ts_features.timelineSemaphore = vk12_features.timelineSemaphore;
++            vk11_features.pNext = &vqa_sf16i8_features;
++            vqa_sf16i8_features.pNext = &vqa_s8_features;
++            vqa_s8_features.pNext = &vqa_ts_features;
++            vqa_ts_features.pNext = vk12_features.pNext;  // 保留后面追加的其它特性链
++        }
+         device_create_info.setPNext(&device_features2);
+         device->device = device->physical_device.createDevice(device_create_info);
+ 
++        // Android loader 不会在 vkGetInstanceProcAddr(instance, ...) 里给出全部 1.2+ 设备函数，
++        // 必须用 vkGetDeviceProcAddr 重新初始化全局 dispatcher（否则调用为 nullptr）
++        VULKAN_HPP_DEFAULT_DISPATCHER.init(device->device);
++
+         if (device->device_fault) {
+             device->pfn_vkGetDeviceFaultInfoEXT = (PFN_vkGetDeviceFaultInfoEXT)
+                 vkGetDeviceProcAddr(device->device, "vkGetDeviceFaultInfoEXT");
+@@ -6011,6 +6062,7 @@ void ggml_vk_instance_init() {
+     VULKAN_HPP_DEFAULT_DISPATCHER.init(vk_instance.instance);
+ 
+     std::vector<vk::PhysicalDevice> devices = vk_instance.instance.enumeratePhysicalDevices();
++    GGML_LOG_INFO("ggml_vulkan: instance init: %zu physical devices (loader api %u.%u.%u)\n", devices.size(), VK_VERSION_MAJOR(api_version), VK_VERSION_MINOR(api_version), VK_VERSION_PATCH(api_version));
+ 
+     // Emulate behavior of CUDA_VISIBLE_DEVICES for Vulkan
+     char * devices_env = getenv("GGML_VK_VISIBLE_DEVICES");
+@@ -17639,13 +17691,13 @@ ggml_backend_reg_t ggml_backend_vk_reg() {
+         ggml_vk_instance_init();
+         return &reg;
+     } catch (const vk::SystemError& e) {
+-        VK_LOG_DEBUG("ggml_backend_vk_reg() -> Error: System error: " << e.what());
++        GGML_LOG_ERROR("ggml_vulkan: backend init failed: %s\n", e.what());
+         return nullptr;
+     } catch (const std::exception &e) {
+-        VK_LOG_DEBUG("ggml_backend_vk_reg() -> Error: " << e.what());
++        GGML_LOG_ERROR("ggml_vulkan: backend init failed: %s\n", e.what());
+         return nullptr;
+     } catch (...) {
+-        VK_LOG_DEBUG("ggml_backend_vk_reg() -> Error: unknown exception during Vulkan init");
++        GGML_LOG_ERROR("ggml_vulkan: backend init failed: unknown exception\n");
+         return nullptr;
+     }
+ }
+diff --git a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+index bac0fcf..089a343 100644
+--- a/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
++++ b/ggml/src/ggml-vulkan/vulkan-shaders/vulkan-shaders-gen.cpp
+@@ -351,7 +351,14 @@ void string_to_spv_func(std::string name, std::string in_path, std::string out_p
+     // coopmat2 and the maintenance1 GDN coopmat1 variants need SPIR-V 1.6 (vulkan1.3)
+     const bool needs_spv16 = name.find("_cm2") != std::string::npos ||
+                              name.find("gated_delta_net_f32_cm1") != std::string::npos;
+-    std::string target_env = needs_spv16 ? "--target-env=vulkan1.3" : "--target-env=vulkan1.2";
++    // Android 系统 Adreno 驱动普遍只报 Vulkan 1.1（最高 SPIR-V 1.3），
++    // 默认用 1.2 生成的 SPIR-V 1.5 会被驱动在 createComputePipeline 时拒绝（ErrorUnknown）
++    // _bda 变体用到 SPIR-V 1.4 的 OpSpecConstantOp UConvert，vulkan1.1 编不过；
++    // 这些变体只在设备支持 buffer device address 时才会被选中，1.1 设备上用不到
++    const bool needs_bda = name.find("_bda") != std::string::npos;
++    std::string target_env = needs_spv16 ? "--target-env=vulkan1.3"
++                            : needs_bda   ? "--target-env=vulkan1.2"
++                                          : "--target-env=vulkan1.1";
+ 
+     #ifdef _WIN32
+         std::vector<std::string> cmd = {GLSLC, "-fshader-stage=compute", target_env, "\"" + in_path + "\"", "-o", "\"" + out_path + "\""};
+@@ -363,7 +370,8 @@ void string_to_spv_func(std::string name, std::string in_path, std::string out_p
+     // disable spirv-opt for bf16 shaders for https://github.com/ggml-org/llama.cpp/issues/15344
+     // disable spirv-opt for rope shaders for https://github.com/ggml-org/llama.cpp/issues/16860
+     // disable spirv-opt for dot2 shaders (spirv-opt doesn't recognize SPV_VALVE_mixed_float_dot_product capability)
+-    if (!coopmat && name.find("bf16") == std::string::npos && name.find("rope") == std::string::npos && name.find("_dot2") == std::string::npos) {
++    if (!coopmat && name.find("bf16") == std::string::npos && name.find("rope") == std::string::npos && name.find("_dot2") == std::string::npos
++        && name.find("matmul_quant") == std::string::npos) {
+         cmd.push_back("-O");
+     }
+ 

@@ -10,7 +10,7 @@ android {
 
     defaultConfig {
         applicationId = "com.ondevice.vqa"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 35
         versionCode = 1
         versionName = "0.1"
@@ -29,6 +29,11 @@ android {
                     "-DLLAMA_BUILD_SERVER=OFF",
                     "-DLLAMA_BUILD_MTMD=ON",
                     "-DGGML_OPENMP=OFF",
+                    // Adreno 老驱动需 Turnip：gradle ... -PvqaBundledLoader=ON；Mali 默认系统 Vulkan
+                    "-DVQA_BUNDLED_VULKAN_LOADER=${project.findProperty("vqaBundledLoader") ?: "OFF"}",
+                    // 实验开关，默认关（实测无收益，见 docs/实测记录-vivo-x80.md）
+                    "-DVQA_KLEIDIAI=${project.findProperty("vqaKleidiai") ?: "OFF"}",
+                    "-DVQA_SVE=${project.findProperty("vqaSve") ?: "OFF"}",
                 )
             }
         }
@@ -44,6 +49,22 @@ android {
     buildFeatures {
         buildConfig = true
         viewBinding = true
+    }
+
+    // Turnip 及其依赖必须解压到 nativeLibraryDir，Vulkan loader 才能按绝对路径加载 ICD，
+    // 动态链接器也才能解析 DT_NEEDED（libdrm / libzstd / libc++_shared）。
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += listOf(
+                "**/libvqa_vulkan.so",
+                "**/libvulkan_freedreno.so",
+                "**/libdrm.so",
+                "**/libandroid-shmem.so",
+                "**/libzstd.so",
+                "**/libc++_shared.so",
+            )
+        }
     }
 
     compileOptions {
