@@ -150,3 +150,16 @@ NNAPI probe: nnapi-reference compute rc=0 2.59ms out=[8.0, 0.0, 0.0, 0.0]
 这是后续集成的正式路径（替代 shell 阶段的 `libtflite_mtk.so` + 插桩 hack；那个仅作为原理验证保留）。
 `nnapi_probe_once()` 用 `dlopen("libneuralnetworks.so") + dlsym` 实现（避免 minSdk 28 下 API 29 函数的编译期限制）。
 
+## 9. 算子矩阵修正与完整结论（2026-12-27 续）
+
+- **MEAN 支持**（此前误判）：MEAN 需 3 输入 `(input, axes(INT32张量), keepDims(INT32 标量))`；
+  neuron/gpu 均 YES。TFLite 侧验证：`FC(int8)→MEAN(int8)` 2/2 节点整体委托、1 个 partition，
+  编译在 `mtk-neuron_shim`，输出与 XNNPACK 一致（251）。
+- **DIV、SUB 支持**（3 输入含 activation），neuron/gpu YES；REDUCE_SUM 在设备侧不支持（BOOL keepDims 可构图但 no；
+  INT32 keepDims 校验失败）；MAXIMUM/MINIMUM 构图校验失败。
+- 汇总：NPU 可用的 Transformer 组件 = **FC(int8/fp32/fp16) + MEAN/SUB/MUL/ADD/SQRT/DIV/SOFTMAX/
+  LOGISTIC/TANH/QUANTIZE/TRANSPOSE/RESHAPE/CONCAT/CONV_2D** → **LayerNorm/RMSNorm 可完全由 NPU 支持算子组合**；
+  唯一缺口 = attention 的 **BATCH_MATMUL**（不支持，但 decode 时计算量 <0.1%，可交给 CPU 回退）。
+- 设备列表 `{mtk-neuron_shim, nnapi-reference}` 的混合同模编译/执行已早先验证（FC+REDUCE_SUM）。
+- 脚本：`scripts/npu_probe/ops5.c`、`build_partial.py`（FC→MEAN 混合图）。
+
