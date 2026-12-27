@@ -107,3 +107,16 @@ prefill 各阶段基本不变。
 - `app/build.gradle.kts`：透传 gradle 属性 `vqaBundledLoader` / `vqaKleidiai` / `vqaSve`
 - `app/src/main/java/com/ondevice/vqa/MainActivity.kt`：推理期间暂停预览
 
+## 9. NPU 可行性核查结论（2026-12-27）
+
+- 设备侧：`/vendor/lib64/` 有 APU 运行时（`libneuron_adapter_mgvi.so`、`libapusys*.so` 等），但不在
+  `public.libraries.txt`；有 `android.hardware.neuralnetworks-shim-service-mtk`（MTK NNAPI shim）。
+  → 第三方 App 只能经 **NNAPI** 触达 APU，无法直连 NeuroPilot。
+- 工具链侧：ExecuTorch MediaTek 后端官方仅支持 D9300（MT6989）/ D9400（MT6991），**MT6983 不在支持列表**；
+  NeuroPilot SDK 需登录门户、Linux 主机离线编译，无 Qwen2.5-VL 现成 recipe。
+- NNAPI 对 LLM（动态 shape、KV cache、int4 权重、算子覆盖）支持差，厂商 shim 主要加速 CNN。
+- 收益上限：解码受内存带宽限制约 1.1–1.9×；主要收益在 prefill/视觉/功耗，但工程投入数月。
+
+**结论**：vivo X80（MT6983）上 NPU 路线关闭，不建议投入。若 NPU 是硬需求，需更换目标机型
+（骁龙 8 Gen 3/8 Elite 走 QNN；天玑 9300/9400 走 ExecuTorch MediaTek 后端）。
+

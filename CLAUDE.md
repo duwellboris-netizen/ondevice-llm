@@ -6,7 +6,7 @@
 
 ## 目标设备
 
-- **唯一开发目标：vivo X80**（V2183A / 天玑 9000 MT6983 / Mali-G710 / 12 GB / Android 16）。当前全 CPU：主模型与视觉编码都在 CPU；Mali 的 Vulkan 视觉编码实测慢 7.5×（弃用）；NPU（MediaTek APU）无成熟开放栈（ExecuTorch MediaTek 后端仅支持 D9300/D9400）。
+- **唯一开发目标：vivo X80**（V2183A / 天玑 9000 MT6983 / Mali-G710 / 12 GB / Android 16）。当前全 CPU：主模型与视觉编码都在 CPU；Mali 的 Vulkan 视觉编码实测慢 7.5×（弃用）；NPU（MediaTek APU）无可行开放路径：vendor 库不可直连，只能走 NNAPI（对 LLM 支持差）；ExecuTorch MediaTek 后端仅支持 D9300/D9400，不含 MT6983。见实测记录第 9 节。
 - Honor X60 GT（骁龙 8+ Gen 1 / Adreno 730）为早期测试机，仅作历史参考，不再作为开发目标。
 
 ## 操作手机
