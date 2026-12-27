@@ -24,7 +24,11 @@
 | TRANSPOSE / RESHAPE / CONCATENATION / QUANTIZE | ✓ | 部分 | – | 部分 |
 | **REDUCE_SUM / MEAN（→ LayerNorm）** | ✗ | ✗ | ✗ | ✗ |
 | **BATCH_MATMUL（→ 注意力 QKᵀ）** | ✗ | ✗ | ✗ | ✗ |
-| CONV_2D | 未判定（模型构造被 NNAPI 校验拒绝，待修正） | | | |
+| FULLY_CONNECTED fp16 | ✓ | ✓ | ✓ | – |
+| **CONV_2D int8**（filter 维度 `{oc,kh,kw,ic}`，7 输入：in/filter/bias/padding/stride/dilation/activation） | ✓ | – | ✓ | – |
+| EMBEDDING_LOOKUP | ✗ | ✗ | ✗ | ✗ |
+
+CONV_2D 实测执行：int8 [1,112,112,3]→[1,110,110,32]（10.5 MMAC）neuron 3.98 ms、mdla 4.25 ms、CPU 参考 3.60 ms。
 
 注意：新版 NNAPI 校验规则——标量参数用 `ANEURALNETWORKS_INT32/FLOAT32/BOOL`（非 rank0 张量）；
 ADD/MUL 需 3 个输入（含 activation）、FULLY_CONNECTED 需 4 个输入（含 activation）、
@@ -45,5 +49,9 @@ REDUCE_SUM/MEAN 需 3 个输入（含 keepDims）、BATCH_MATMUL 需 4 个输入
   LayerNorm（REDUCE/MEAN）和注意力（BATCH_MATMUL）不被支持 → 整个 Qwen2.5-VL 无法全量上 NPU。
 - 可行形态：混合执行（NPU 跑 FC/FFN，CPU 跑注意力与 LayerNorm）；需要把模型转成 NNAPI/TFLite 图
   （静态 shape、KV cache 做外部张量）——工程量大；且实测当前 NNAPI int8 路径在 batch=1 不如现有 CPU 内核。
-- 下一步建议：① 补测 FP16 FC 与 CONV_2D（视觉编码器方向）；② 验证 NeuroPilot TFLite 委托
-  （`libneuron_graph_delegate.mtk.so`）是否比 NNAPI 直调更快；③ 评估转换路线与工作量后再决定是否立项。
+- **混合执行已验证**（`scripts/npu_probe/hybrid.c`）：一个模型里 FC（neuron）+ REDUCE_SUM（CPU 回退），
+  `ANeuralNetworksCompilation_createForDevices({neuron, nnapi-reference})` 编译/执行成功且数值正确
+  （out=32.0）——NNAPI 可按算子自动切分 NPU/CPU。
+- 下一步建议：① 验证 NeuroPilot TFLite 委托（`libneuron_graph_delegate.mtk.so`）是否比 NNAPI 直调更快；
+  ② 设计混合 PoC（小文本 LLM：FC/conv 上 NPU、注意力/LayerNorm 在 CPU），量化 NPU 参与率与端到端加速；
+  ③ 评估 Qwen2.5-VL 转换工作量后再决定是否立项。
