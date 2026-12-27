@@ -10,7 +10,6 @@ import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.widget.Button
-import android.widget.ImageView
 import android.widget.Switch
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -43,7 +42,6 @@ class MainActivity : ComponentActivity() {
     private lateinit var statusView: TextView
     private lateinit var answerView: TextView
     private lateinit var retakeButton: Button
-    private lateinit var snapshotView: ImageView
     private lateinit var continuousSwitch: Switch
     private lateinit var speechSwitch: Switch
 
@@ -55,7 +53,6 @@ class MainActivity : ComponentActivity() {
     private var speechEnabled = false
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var snapshotBitmap: Bitmap? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var engine: VisionEngine? = null
     private var engineLabel = ""
@@ -82,7 +79,6 @@ class MainActivity : ComponentActivity() {
         statusView = findViewById(R.id.status)
         answerView = findViewById(R.id.answer)
         retakeButton = findViewById(R.id.retake)
-        snapshotView = findViewById(R.id.snapshot)
         continuousSwitch = findViewById(R.id.continuous)
         speechSwitch = findViewById(R.id.speech)
         tracer = FrameTrace(this)
@@ -194,12 +190,6 @@ class MainActivity : ComponentActivity() {
     private fun ask(jpeg: ByteArray) {
         val capturedAt = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         lastCapturedAt = capturedAt
-        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)?.let {
-            snapshotView.setImageBitmap(it)
-            snapshotView.visibility = ImageView.VISIBLE
-            snapshotBitmap?.recycle()
-            snapshotBitmap = it
-        }
         statusView.text = "拍摄于 $capturedAt · 推理中 (${jpeg.size / 1024} KB)"
         pauseCamera()
         val started = SystemClock.elapsedRealtime()
