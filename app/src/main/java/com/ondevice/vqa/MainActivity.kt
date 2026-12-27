@@ -61,6 +61,13 @@ class MainActivity : ComponentActivity() {
     private var engineLabel = ""
     private var localEngine: LocalVisionEngine? = null
 
+    // FrameTrace v1（每帧一条 trace JSON）
+    private lateinit var tracer: FrameTrace
+    private var frameSeq = 0
+    private var captureStartMs = 0L
+    private var preprocessMs = 0L
+    private var resStart: org.json.JSONObject? = null
+
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) startCamera() else statusView.text = "需要相机权限"
@@ -78,6 +85,7 @@ class MainActivity : ComponentActivity() {
         snapshotView = findViewById(R.id.snapshot)
         continuousSwitch = findViewById(R.id.continuous)
         speechSwitch = findViewById(R.id.speech)
+        tracer = FrameTrace(this)
 
         retakeButton.setOnClickListener { captureAndAsk() }
 
@@ -159,14 +167,18 @@ class MainActivity : ComponentActivity() {
         }
         busy = true
         statusView.text = "拍摄中…"
+        captureStartMs = SystemClock.elapsedRealtime()
+        resStart = tracer.snapshot()
 
         capture.takePicture(ioExecutor, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
+                val pt0 = SystemClock.elapsedRealtime()
                 val jpeg = try {
                     jpegFromImage(image)
                 } finally {
                     image.close()
                 }
+                preprocessMs = SystemClock.elapsedRealtime() - pt0
                 runOnUiThread { ask(jpeg) }
             }
 
@@ -191,6 +203,8 @@ class MainActivity : ComponentActivity() {
         statusView.text = "拍摄于 $capturedAt · 推理中 (${jpeg.size / 1024} KB)"
         pauseCamera()
         val started = SystemClock.elapsedRealtime()
+        val capMs = started - captureStartMs
+        val startSnap = resStart
         var ttft = -1L
         val answer = StringBuilder()
 
@@ -212,6 +226,7 @@ class MainActivity : ComponentActivity() {
                 })
                 val total = SystemClock.elapsedRealtime() - started
                 logMetric("ok ttft=$ttft total=$total chars=${answer.length}")
+                writeTrace(1, ttft, total, answer.length, capMs, startSnap)
                 if (speechEnabled && ttsReady) {
                     tts?.speak(answer.toString(), TextToSpeech.QUEUE_FLUSH, null, "vqa")
                 }
@@ -225,6 +240,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 val total = SystemClock.elapsedRealtime() - started
                 logMetric("err total=$total msg=${e.message}")
+                writeTrace(0, -1, total, answer.length, capMs, startSnap)
                 Log.e(TAG, "error total=${total}: ${e.message}")
                 runOnUiThread {
                     statusView.text = "引擎错误(${total}ms): ${e.message}"
@@ -258,6 +274,27 @@ class MainActivity : ComponentActivity() {
         previewView.postDelayed({
             if (continuous && !busy) captureAndAsk()
         }, NEXT_FRAME_DELAY_MS)
+    }
+
+    /** FrameTrace v1：每帧一条 JSON 追加到 files/trace.jsonl（阶段耗时 + 资源快照） */
+    private fun writeTrace(ok: Int, ttft: Long, total: Long, chars: Int, capMs: Long, startSnap: org.json.JSONObject?) {
+        runCatching {
+            val o = org.json.JSONObject()
+            o.put("ts", System.currentTimeMillis())
+            o.put("seq", ++frameSeq)
+            o.put("ok", ok)
+            o.put("ttft_ms", ttft)
+            o.put("total_ms", total)
+            o.put("chars", chars)
+            o.put("capture_ms", capMs)
+            o.put("preprocess_ms", preprocessMs)
+            o.put("tts", speechEnabled && ttsReady)
+            val nt = localEngine?.lastNativeTrace().orEmpty()
+            if (nt.isNotEmpty()) o.put("native", org.json.JSONObject(nt))
+            if (startSnap != null) o.put("res_s", startSnap)
+            o.put("res_e", tracer.snapshot())
+            tracer.append(o)
+        }
     }
 
     /** 指标追加到 App 外部目录，便于 adb pull 统计 */

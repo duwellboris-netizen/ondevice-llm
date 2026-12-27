@@ -129,6 +129,23 @@ gradle :app:assembleDebug
 
 推理期间会暂停 CameraX 预览（释放 cameraHAL 占用的 CPU，实测 TTFT 8.78 → 6.64 s）。
 
+### FrameTrace（统一可观测性）
+
+每帧推理结束后 App 向 `files/trace.jsonl` 追加一条 JSON：
+
+- 阶段：`capture_ms`（快门）、`preprocess_ms`（JPEG 解码/旋转/缩放）、`native.{tokenize,chunk0,chunk1(图像),chunk2(文本),prompt,decode,first,total}_ms`、`ttft_ms`、`total_ms`、`chars`
+- 资源快照 `res_s` / `res_e`：`avail_mb/low_mem/memavailable_mb/swapfree_mb/cached_mb`、
+  `thermal`（PowerManager 热状态）、`batt_temp_c/batt_pct/plugged`、`load1/load5`、
+  `minflt/majflt`（自身缺页）、`cpu_total/cpu_idle`（/proc/stat）、`big_mhz`（cpu4-7 频点）
+
+PC 端分析（P50/P95/P99 + 慢帧按资源规则自动归因）：
+
+```bash
+adb exec-out cat /sdcard/Android/data/com.ondevice.vqa/files/trace.jsonl > trace.jsonl
+python scripts/analyze_trace.py trace.jsonl --out results/07_frame_trace.txt
+# 或一键采集 N 帧并分析：FRAMES=10 bash scripts/07_frame_trace.sh
+```
+
 ## 5. 安装与放模型
 
 ```bash

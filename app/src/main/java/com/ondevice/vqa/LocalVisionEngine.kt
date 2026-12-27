@@ -65,6 +65,10 @@ class LocalVisionEngine(
         runCatching { LlamaBridge.nativeFree(handle) }
     }
 
+    /** 最近一次 describe 的 native 分阶段耗时（JSON），用于 FrameTrace */
+    fun lastNativeTrace(): String =
+        runCatching { LlamaBridge.nativeLastTrace(handle) }.getOrDefault("")
+
     companion object {
         private const val TAG = "LocalEngine"
         private const val MAX_TOKENS = 64

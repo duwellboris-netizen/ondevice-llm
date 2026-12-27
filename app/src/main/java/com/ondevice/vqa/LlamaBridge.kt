@@ -34,4 +34,7 @@ object LlamaBridge {
         listener: Listener,
         maxTokens: Int,
     ): Boolean
+
+    /** 最近一次 nativeDescribe 的分阶段耗时（JSON）；无数据返回空串 */
+    external fun nativeLastTrace(handle: Long): String
 }

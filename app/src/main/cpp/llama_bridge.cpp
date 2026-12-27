@@ -53,6 +53,9 @@ struct Session {
     int draft_prompt_len = 0;
     int draft_len = 0;
     llama_batch_ext * draft_batch = nullptr;
+
+    // 最近一次 describe 的分阶段耗时（FrameTrace v1，JSON）
+    std::string last_trace;
 };
 
 // llama/ggml 默认写 stderr（Android 上看不到），转发到 logcat
@@ -599,6 +602,13 @@ Java_com_ondevice_vqa_LlamaBridge_nativeFree(JNIEnv * env, jclass, jlong handle)
     delete s;
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_ondevice_vqa_LlamaBridge_nativeLastTrace(JNIEnv * env, jclass, jlong handle) {
+    auto * s = (Session *) handle;
+    if (!s) return env->NewStringUTF("");
+    return env->NewStringUTF(s->last_trace.c_str());
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong handle,
                                                  jstring jprompt, jint width, jint height,
@@ -618,6 +628,8 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
     try {
     const std::string prompt = jstr(env, jprompt);
     const double t0 = now_ms();
+    double tr_chunk0 = 0, tr_chunk1 = 0, tr_chunk2 = 0, tr_first = 0;
+    int tr_img_tokens = 0;
 
     // Qwen2.5-VL 对话模板：system/user 文本 → 图片 part → 问题 + assistant 头
     std::string head = "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n"
@@ -669,13 +681,19 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
             const size_t n_pos = mtmd_input_chunk_get_n_pos(ch);
             s->draft_prompt.insert(s->draft_prompt.end(), n_pos, s->image_pad_id);
         }
+        const bool is_image = mtmd_input_chunk_get_type(ch) == MTMD_INPUT_CHUNK_TYPE_IMAGE;
+        if (is_image) tr_img_tokens = (int) mtmd_input_chunk_get_n_tokens(ch);
         const double t_chunk = now_ms();
         LOGI("chunk %zu: type=%d tokens=%zu pos=%zu", ci, (int) mtmd_input_chunk_get_type(ch),
              mtmd_input_chunk_get_n_tokens(ch), (size_t) mtmd_input_chunk_get_n_pos(ch));
         rc = mtmd_helper_eval_chunk_single(s->mctx, s->lctx, ch, n_past, 0,
                                            (int32_t) llama_n_batch(s->lctx),
                                            ci == n_chunks - 1, &n_past);
-        LOGI("chunk %zu eval %.0f ms (n_past=%d)", ci, now_ms() - t_chunk, (int) n_past);
+        const double chunk_ms = now_ms() - t_chunk;
+        if (ci == 0) tr_chunk0 = chunk_ms;
+        else if (is_image) tr_chunk1 = chunk_ms;
+        else tr_chunk2 += chunk_ms;
+        LOGI("chunk %zu eval %.0f ms (n_past=%d)", ci, chunk_ms, (int) n_past);
     }
     mtmd_input_chunks_free(chunks);
     mtmd_bitmap_free(bmp);
@@ -707,6 +725,16 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
         LOGI("describe done: %d tokens, decode %.0f ms (%.1f ms/tok), total %.0f ms, ok=%d spec=1",
              generated, t_end - t_prompt, generated > 0 ? (t_end - t_prompt) / generated : 0.0,
              t_end - t0, (int) ok);
+        {
+            char tb[512];
+            snprintf(tb, sizeof tb,
+                "{\"tokenize_ms\":%.0f,\"chunk0_ms\":%.0f,\"chunk1_ms\":%.0f,\"chunk2_ms\":%.0f,"
+                "\"prompt_ms\":%.0f,\"decode_ms\":%.0f,\"first_ms\":%.0f,\"total_ms\":%.0f,"
+                "\"generated\":%d,\"prompt_tokens\":%d,\"image_tokens\":%d,\"ok\":%d,\"spec\":1}",
+                t_tok - t0, tr_chunk0, tr_chunk1, tr_chunk2, t_prompt - t_tok, t_end - t_prompt,
+                t_prompt - t0, t_end - t0, generated, (int) n_past, tr_img_tokens, (int) ok);
+            s->last_trace = tb;
+        }
         return ok ? JNI_TRUE : JNI_FALSE;
     }
 
@@ -729,6 +757,7 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
                 pending.erase(0, complete);
                 if (!first_sent) {
                     first_sent = true;
+                    tr_first = now_ms() - t0;
                     env->CallVoidMethod(listener, s->first_mid);
                     if (env->ExceptionCheck()) env->ExceptionClear();
                 }
@@ -757,6 +786,8 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
 
     if (!pending.empty()) {
         if (!first_sent) {
+            first_sent = true;
+            tr_first = now_ms() - t0;
             env->CallVoidMethod(listener, s->first_mid);
             if (env->ExceptionCheck()) env->ExceptionClear();
         }
@@ -769,6 +800,17 @@ Java_com_ondevice_vqa_LlamaBridge_nativeDescribe(JNIEnv * env, jclass, jlong han
     LOGI("describe done: %d tokens, decode %.0f ms (%.1f ms/tok), total %.0f ms, ok=%d",
          generated, t_end - t_prompt, generated > 0 ? (t_end - t_prompt) / generated : 0.0,
          t_end - t0, (int) ok);
+    {
+        char tb[512];
+        snprintf(tb, sizeof tb,
+            "{\"tokenize_ms\":%.0f,\"chunk0_ms\":%.0f,\"chunk1_ms\":%.0f,\"chunk2_ms\":%.0f,"
+            "\"prompt_ms\":%.0f,\"decode_ms\":%.0f,\"first_ms\":%.0f,\"total_ms\":%.0f,"
+            "\"generated\":%d,\"prompt_tokens\":%d,\"image_tokens\":%d,\"ok\":%d}",
+            t_tok - t0, tr_chunk0, tr_chunk1, tr_chunk2, t_prompt - t_tok, t_end - t_prompt,
+            tr_first > 0 ? tr_first : (t_prompt - t0), t_end - t0,
+            generated, (int) n_past, tr_img_tokens, (int) ok);
+        s->last_trace = tb;
+    }
     return ok ? JNI_TRUE : JNI_FALSE;
     } catch (const std::exception & e) {
         LOGE("nativeDescribe 异常: %s", e.what());

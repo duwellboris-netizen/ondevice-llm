@@ -32,6 +32,7 @@
 | 04 | App 连续 20 帧稳定性 / 热降频 | `scripts/04_app_stability.sh` |
 | 05 | App 实拍下图像 token 档位（512/256/128）延迟-画质 | `scripts/05_image_tokens_app.sh` |
 | 06 | vivo X80 运行时调参（setprop 扫描、分阶段计时、Mali/暂停预览/双峰记录） | `scripts/06_vivo_tuning.sh` |
+| 07 | FrameTrace 全链路 trace（阶段耗时+资源快照，P50/P95/P99 与慢帧归因） | `scripts/07_frame_trace.sh` |
 
 原始输出在 `results/`，文件名与脚本编号严格对应。04/05 是 PC 端脚本（走 adb/SSH 驱动手机），
 03 的图像 token 档位可用 `IMG_TOKENS=128 bash 03_server_latency.sh start` 指定。
@@ -124,6 +125,7 @@
   - **HTTP**：没有模型文件 → 请求本机 llama-server（`127.0.0.1:8080`）
 - 界面显示拍下的那一帧快照 + 拍摄时间戳，回答与画面一一对应
 - 界面显示首字延迟 TTFT、总耗时、输出字数；指标写入 App 外部目录 `metrics.txt`
+- **FrameTrace v1**：每帧一条 JSON（相机/预处理/native 各阶段耗时 + 内存/热/电池/负载/缺页/频点快照）写入 `files/trace.jsonl`，用 `scripts/analyze_trace.py` 出分位数与慢帧归因
 
 完整部署步骤（环境、模型下载、构建、推模型、排错）见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
 

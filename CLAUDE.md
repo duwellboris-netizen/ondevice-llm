@@ -31,6 +31,7 @@
 
 ## 测试注意
 
+- 性能数据统一用 FrameTrace：`files/trace.jsonl` → `python scripts/analyze_trace.py`（P50/P95/P99 + 慢帧归因）；采集脚本 `scripts/07_frame_trace.sh`
 - 测速前：清后台、屏幕常亮、记录温度电量；留意 `top` 里 camerahal / system_server / kswapd
 - 推理时 App 会暂停相机预览；不要反复杀 App/重启相机（vivo cameraHAL 曾卡死在忙循环）
 - 不要再重复尝试已排除的方向：KleidiAI（Q4_K 需 32B SVE，本机 16B）、SVE 编译（慢 ~2×）、绑大核（无效）、
