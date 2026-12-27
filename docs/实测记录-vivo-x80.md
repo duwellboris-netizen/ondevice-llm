@@ -120,3 +120,7 @@ prefill 各阶段基本不变。
 **结论**：vivo X80（MT6983）上 NPU 路线关闭，不建议投入。若 NPU 是硬需求，需更换目标机型
 （骁龙 8 Gen 3/8 Elite 走 QNN；天玑 9300/9400 走 ExecuTorch MediaTek 后端）。
 
+> 2026-12-27 更新：继续探测发现 **NNAPI 可用的 `mtk-neuron_shim`（NPU）入口**，FC/元素级算子可执行，
+> 但 REDUCE/MEAN/BATCH_MATMUL 不支持（LayerNorm/注意力无法上 NPU），只能混合执行；详见
+> `docs/NPU探测-vivo-x80.md`。
+

@@ -142,7 +142,7 @@ app/       Android App（Kotlin + CameraX + JNI + llama.cpp/mtmd）；jniLibs �
 scripts/   实验脚本（编号 ↔ results 文件名）+ setup_llama_cpp.sh + patches/
 results/   实验原始输出
 assets/    测试素材
-docs/      使用教程（USAGE.md）、部署指南（DEPLOY.md）、实测记录（vivo X80）、进展报告与环境记录
+docs/      使用教程（USAGE.md）、部署指南（DEPLOY.md）、实测记录与 NPU 探测（vivo X80）、进展报告与环境记录
 third_party/  构建依赖（llama.cpp / Vulkan-Headers / SPIRV-Headers 由脚本拉取，不随仓库；spirv-prefix 随仓库）
 ```
 
