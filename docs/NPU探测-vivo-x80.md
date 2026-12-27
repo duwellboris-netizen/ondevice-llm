@@ -125,3 +125,28 @@ ExecutionPlan::SimpleBody::finish: compilation finished successfully on mtk-neur
   （XNNPACK 是强 CPU 实现；NPU 价值在释放 CPU、功耗，以及大计算量的 prefill/推理场景待测）。
 - 脚本：`scripts/npu_probe/build_chain2.py`、`build_big_fc_b16.py`、`build_big_fc.py`（int8）。
 
+## 8. App 进程内验证（2026-12-27 续）
+
+问题：MTK 私有 TFLite 路径能否在 App 里用？→ **不能**：
+```
+NPU probe: dlopen(name) failed: library "libtflite_mtk.so" not found
+NPU probe: dlopen(abs) failed: ... is not accessible for the namespace "clns-9"
+```
+App（untrusted_app）的 linker namespace 只暴露 public.libraries；`libtflite_mtk.so`/`libneuronusdk_adapter.mtk.so`
+都不可 dlopen（除非改系统/root，不做）。
+
+**可行路线：App 直接用标准 NNAPI（公开 NDK API `libneuralnetworks.so`）**。在 `com.ondevice.vqa`
+进程内实测（`setprop debug.vqa.nnapi_probe 1` 触发 `llama_bridge.cpp: nnapi_probe_once()`）：
+```
+NNAPI probe: getDeviceCount rc=0 n=5
+NNAPI probe: dev[0..4]: mtk-dsp_shim(4) / mtk-gpu_shim(3) / mtk-mdla_shim(4) / mtk-neuron_shim(4) / nnapi-reference(2)
+NNAPI probe: model finish rc=0
+NNAPI probe: mtk-neuron_shim supported rc=0 ok=1
+NNAPI probe: mtk-neuron_shim compute rc=0 4.32ms out=[8.0, 0.0, 0.0, 0.0] (expect 8,0,0,0)
+NNAPI probe: mtk-gpu_shim compute rc=0 8.71ms out=[8.0, 0.0, 0.0, 0.0]
+NNAPI probe: nnapi-reference compute rc=0 2.59ms out=[8.0, 0.0, 0.0, 0.0]
+```
+结论：**App 内可直接经 NNAPI 在 mtk-neuron_shim（NPU）上编译并执行模型，输出正确**；
+这是后续集成的正式路径（替代 shell 阶段的 `libtflite_mtk.so` + 插桩 hack；那个仅作为原理验证保留）。
+`nnapi_probe_once()` 用 `dlopen("libneuralnetworks.so") + dlsym` 实现（避免 minSdk 28 下 API 29 函数的编译期限制）。
+

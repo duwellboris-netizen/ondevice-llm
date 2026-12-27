@@ -86,7 +86,7 @@ add_subdirectory(${LLAMA_DIR} ${CMAKE_CURRENT_BINARY_DIR}/llama.cpp EXCLUDE_FROM
 add_library(turnip_wsi_stub SHARED turnip_wsi_stub.c)
 
 add_library(vqa SHARED llama_bridge.cpp)
-target_link_libraries(vqa PRIVATE mtmd llama ggml android log turnip_wsi_stub)
+target_link_libraries(vqa PRIVATE mtmd llama ggml android log neuralnetworks turnip_wsi_stub)
 if(VQA_VULKAN)
     target_include_directories(vqa PRIVATE "${Vulkan_INCLUDE_DIR}")
 endif()

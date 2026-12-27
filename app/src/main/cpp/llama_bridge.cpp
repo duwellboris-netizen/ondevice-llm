@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 // JNI 桥：llama.cpp (b12855) + mtmd 单图 VQA，Vulkan（Turnip）优先，失败回退 CPU。
 // Java 侧 LlamaBridge.kt 调用；回调 onFirstToken / onDelta(byte[]) 在推理线程上。
 #include <jni.h>
@@ -16,6 +19,8 @@
 #include <unistd.h>
 #include <sys/system_properties.h>
 #include <sched.h>
+
+#include <android/NeuralNetworks.h>
 
 #include "ggml.h"
 #include "ggml-backend.h"
@@ -455,6 +460,189 @@ int generate_speculative(Session * s, JNIEnv * env, jobject listener,
     return out.count;
 }
 
+// ---------------- NPU 探测（debug.vqa.npu_model 触发，验证 App 进程内可用性） ----------------
+static volatile bool g_sdk_override = false;
+
+} // namespace
+
+// 对 ro.build.version.sdk 的受控插桩：仅 g_sdk_override 为真时谎报 34（绕过 MTK TFLite 库的 SDK>=36 门禁），其余透传
+extern "C" __attribute__((visibility("default"))) int __system_property_get(const char* name, char* value) {
+    static int (*real_fn)(const char*, char*) = nullptr;
+    if (!real_fn) real_fn = (int(*)(const char*, char*)) dlsym(RTLD_NEXT, "__system_property_get");
+    if (g_sdk_override && name && strcmp(name, "ro.build.version.sdk") == 0) {
+        strcpy(value, "34");
+        return 2;
+    }
+    return real_fn ? real_fn(name, value) : 0;
+}
+
+namespace {
+// NNAPI 探测（App 进程内直接调标准 NNAPI；debug.vqa.nnapi_probe=1 触发）。
+// 用 dlopen+dlsym 调用（这些 API 标注 API 29 引入，minSdk 28 下直接引用会编译报错）。
+static void nnapi_probe_once() {
+    char v[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("debug.vqa.nnapi_probe", v) <= 0 || v[0] != '1') return;
+    void* h = dlopen("libneuralnetworks.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) { LOGE("NNAPI probe: dlopen failed: %s", dlerror()); return; }
+    typedef int (*f_u32)(uint32_t*);
+    typedef int (*f_getdev)(uint32_t, ANeuralNetworksDevice**);
+    typedef int (*f_devname)(const ANeuralNetworksDevice*, const char**);
+    typedef int (*f_devtype)(const ANeuralNetworksDevice*, int32_t*);
+    typedef int (*f_devver)(const ANeuralNetworksDevice*, const char**);
+    typedef int (*f_mcreate)(ANeuralNetworksModel**);
+    typedef int (*f_maddop)(ANeuralNetworksModel*, const ANeuralNetworksOperandType*);
+    typedef int (*f_msetval)(ANeuralNetworksModel*, int32_t, const void*, uint32_t);
+    typedef int (*f_maddopn)(ANeuralNetworksModel*, int32_t, uint32_t, const uint32_t*, uint32_t, const uint32_t*);
+    typedef int (*f_mident)(ANeuralNetworksModel*, uint32_t, const uint32_t*, uint32_t, const uint32_t*);
+    typedef int (*f_mfinish)(ANeuralNetworksModel*);
+    typedef void (*f_mfree)(ANeuralNetworksModel*);
+    typedef int (*f_msupp)(const ANeuralNetworksModel*, const ANeuralNetworksDevice* const*, uint32_t, bool*);
+    typedef int (*f_ccreate)(ANeuralNetworksModel*, const ANeuralNetworksDevice* const*, uint32_t, ANeuralNetworksCompilation**);
+    typedef int (*f_cpref)(ANeuralNetworksCompilation*, int);
+    typedef int (*f_cfinish)(ANeuralNetworksCompilation*);
+    typedef void (*f_cfree)(ANeuralNetworksCompilation*);
+    typedef int (*f_ecreate)(ANeuralNetworksCompilation*, ANeuralNetworksExecution**);
+    typedef int (*f_esetin)(ANeuralNetworksExecution*, int32_t, const ANeuralNetworksOperandType*, const void*, size_t);
+    typedef int (*f_esetout)(ANeuralNetworksExecution*, int32_t, const ANeuralNetworksOperandType*, void*, size_t);
+    typedef int (*f_ecompute)(ANeuralNetworksExecution*);
+    typedef void (*f_efree)(ANeuralNetworksExecution*);
+#define NL(T, N) T N = (T) dlsym(h, #N); if (!N) { LOGE("NNAPI probe: missing %s", #N); return; }
+    NL(f_u32, ANeuralNetworks_getDeviceCount)
+    NL(f_getdev, ANeuralNetworks_getDevice)
+    NL(f_devname, ANeuralNetworksDevice_getName)
+    NL(f_devtype, ANeuralNetworksDevice_getType)
+    NL(f_devver, ANeuralNetworksDevice_getVersion)
+    NL(f_mcreate, ANeuralNetworksModel_create)
+    NL(f_maddop, ANeuralNetworksModel_addOperand)
+    NL(f_msetval, ANeuralNetworksModel_setOperandValue)
+    NL(f_maddopn, ANeuralNetworksModel_addOperation)
+    NL(f_mident, ANeuralNetworksModel_identifyInputsAndOutputs)
+    NL(f_mfinish, ANeuralNetworksModel_finish)
+    NL(f_mfree, ANeuralNetworksModel_free)
+    NL(f_msupp, ANeuralNetworksModel_getSupportedOperationsForDevices)
+    NL(f_ccreate, ANeuralNetworksCompilation_createForDevices)
+    NL(f_cpref, ANeuralNetworksCompilation_setPreference)
+    NL(f_cfinish, ANeuralNetworksCompilation_finish)
+    NL(f_cfree, ANeuralNetworksCompilation_free)
+    NL(f_ecreate, ANeuralNetworksExecution_create)
+    NL(f_esetin, ANeuralNetworksExecution_setInput)
+    NL(f_esetout, ANeuralNetworksExecution_setOutput)
+    NL(f_ecompute, ANeuralNetworksExecution_compute)
+    NL(f_efree, ANeuralNetworksExecution_free)
+#undef NL
+    uint32_t nd = 0;
+    int rc = ANeuralNetworks_getDeviceCount(&nd);
+    LOGI("NNAPI probe: getDeviceCount rc=%d n=%u", rc, nd);
+    std::vector<ANeuralNetworksDevice*> devs;
+    for (uint32_t i = 0; i < nd; i++) {
+        ANeuralNetworksDevice* d = nullptr;
+        if (ANeuralNetworks_getDevice(i, &d) != 0 || !d) continue;
+        const char* name = nullptr; int32_t type = -1; const char* ver = nullptr;
+        ANeuralNetworksDevice_getName(d, &name);
+        ANeuralNetworksDevice_getType(d, &type);
+        ANeuralNetworksDevice_getVersion(d, &ver);
+        LOGI("NNAPI probe: dev[%u] name=%s type=%d ver=%s", i, name ? name : "?", type, ver ? ver : "?");
+        devs.push_back(d);
+    }
+    ANeuralNetworksModel* m = nullptr;
+    if (ANeuralNetworksModel_create(&m) != 0) return;
+    int32_t gi = 0;
+    auto addT = [&](int32_t t, uint32_t rank, const uint32_t* dims, float sc, int32_t zp) {
+        ANeuralNetworksOperandType ot; memset(&ot, 0, sizeof ot);
+        ot.type = t; ot.dimensionCount = rank; ot.dimensions = dims; ot.scale = sc; ot.zeroPoint = zp;
+        ANeuralNetworksModel_addOperand(m, &ot);
+        return gi++;
+    };
+    uint32_t di[2] = {1, 8}, dw[2] = {4, 8}, db[1] = {4}, do_[2] = {1, 4};
+    float w[32]; for (int i = 0; i < 32; i++) w[i] = (i < 8) ? 1.0f : 0.0f;   // row0 = sum(inputs) = 8
+    float bb[4] = {0, 0, 0, 0};
+    int32_t in = addT(ANEURALNETWORKS_TENSOR_FLOAT32, 2, di, 0, 0);
+    int32_t ww = addT(ANEURALNETWORKS_TENSOR_FLOAT32, 2, dw, 0, 0);
+    ANeuralNetworksModel_setOperandValue(m, ww, w, sizeof w);
+    int32_t bi = addT(ANEURALNETWORKS_TENSOR_FLOAT32, 1, db, 0, 0);
+    ANeuralNetworksModel_setOperandValue(m, bi, bb, sizeof bb);
+    int32_t ac = addT(ANEURALNETWORKS_INT32, 0, nullptr, 0, 0);
+    int32_t zero = 0; ANeuralNetworksModel_setOperandValue(m, ac, &zero, 4);
+    int32_t out = addT(ANEURALNETWORKS_TENSOR_FLOAT32, 2, do_, 0, 0);
+    uint32_t ins[4] = {(uint32_t) in, (uint32_t) ww, (uint32_t) bi, (uint32_t) ac};
+    uint32_t outs[1] = {(uint32_t) out};
+    rc = ANeuralNetworksModel_addOperation(m, ANEURALNETWORKS_FULLY_CONNECTED, 4, ins, 1, outs);
+    uint32_t ids[1] = {(uint32_t) in};
+    ANeuralNetworksModel_identifyInputsAndOutputs(m, 1, ids, 1, outs);
+    rc = ANeuralNetworksModel_finish(m);
+    LOGI("NNAPI probe: model finish rc=%d", rc);
+    float inbuf[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+    for (auto* d : devs) {
+        const char* name = nullptr; ANeuralNetworksDevice_getName(d, &name);
+        bool ok = false;
+        int r0 = ANeuralNetworksModel_getSupportedOperationsForDevices(m, &d, 1, &ok);
+        LOGI("NNAPI probe: %s supported rc=%d ok=%d", name ? name : "?", r0, (int) ok);
+        if (r0 != 0 || !ok) continue;
+        ANeuralNetworksCompilation* comp = nullptr;
+        int r1 = ANeuralNetworksCompilation_createForDevices(m, &d, 1, &comp);
+        if (r1 == 0) r1 = ANeuralNetworksCompilation_setPreference(comp, ANEURALNETWORKS_PREFER_FAST_SINGLE_ANSWER);
+        if (r1 == 0) r1 = ANeuralNetworksCompilation_finish(comp);
+        if (r1 != 0) { LOGE("NNAPI probe: %s compile rc=%d", name ? name : "?", r1); if (comp) ANeuralNetworksCompilation_free(comp); continue; }
+        double t0 = now_ms();
+        ANeuralNetworksExecution* ex = nullptr;
+        ANeuralNetworksExecution_create(comp, &ex);
+        ANeuralNetworksExecution_setInput(ex, 0, nullptr, inbuf, sizeof inbuf);
+        float outbuf[4] = {0, 0, 0, 0};
+        ANeuralNetworksExecution_setOutput(ex, 0, nullptr, outbuf, sizeof outbuf);
+        int r2 = ANeuralNetworksExecution_compute(ex);
+        double dt = now_ms() - t0;
+        LOGI("NNAPI probe: %s compute rc=%d %.2fms out=[%.1f, %.1f, %.1f, %.1f] (expect 8,0,0,0)",
+             name ? name : "?", r2, dt, outbuf[0], outbuf[1], outbuf[2], outbuf[3]);
+        ANeuralNetworksExecution_free(ex);
+        ANeuralNetworksCompilation_free(comp);
+    }
+    ANeuralNetworksModel_free(m);
+}
+
+static void npu_probe_once() {
+    char path[PROP_VALUE_MAX] = {0};
+    if (__system_property_get("debug.vqa.npu_model", path) <= 0 || path[0] == '\0') return;
+    LOGI("NPU probe: model=%s", path);
+    void* h = dlopen("libtflite_mtk.so", RTLD_NOW);
+    if (!h) {
+        LOGE("NPU probe: dlopen(name) failed: %s", dlerror());
+        h = dlopen("/system_ext/lib64/libtflite_mtk.so", RTLD_NOW);
+    }
+    if (!h) { LOGE("NPU probe: dlopen(abs) failed: %s", dlerror()); return; }
+    LOGI("NPU probe: dlopen ok");
+    typedef int (*fn_optc)(void**);
+    typedef int (*fn_create)(void**, const char*, void*, void*);
+    typedef int (*fn_setin)(void*, int, void*, size_t);
+    typedef int (*fn_invoke)(void*);
+    typedef int (*fn_getout)(void*, int, void*, size_t);
+    typedef void (*fn_free)(void*);
+    auto Options_create = (fn_optc) dlsym(h, "ANeuroPilotTFLiteOptions_create");
+    auto create  = (fn_create) dlsym(h, "ANeuroPilotTFLite_create");
+    auto setIn   = (fn_setin) dlsym(h, "ANeuroPilotTFLite_setInputTensorData");
+    auto invoke  = (fn_invoke) dlsym(h, "ANeuroPilotTFLite_invoke");
+    auto getOut  = (fn_getout) dlsym(h, "ANeuroPilotTFLite_getOutputTensorData");
+    auto freeM   = (fn_free) dlsym(h, "ANeuroPilotTFLite_free");
+    if (!Options_create || !create || !setIn || !invoke || !getOut) { LOGE("NPU probe: dlsym missing"); return; }
+    void* opts = nullptr;
+    g_sdk_override = true;
+    int rc = Options_create(&opts);
+    LOGI("NPU probe: Options_create rc=%d opts=%p", rc, opts);
+    if (!opts) { g_sdk_override = false; return; }
+    ((unsigned char*) opts)[2] = 1;   // useNNAPI
+    void* model = nullptr;
+    rc = create(&model, path, opts, nullptr);
+    g_sdk_override = false;
+    LOGI("NPU probe: create rc=%d model=%p", rc, model);
+    if (rc != 0 || !model) return;
+    float in[8] = {1,1,1,1,1,1,1,1};
+    float out[4] = {0,0,0,0};
+    int r1 = setIn(model, 0, in, sizeof in);
+    int r2 = invoke(model);
+    int r3 = getOut(model, 0, out, sizeof out);
+    LOGI("NPU probe: setIn=%d invoke=%d getOut=%d out=[%.2f, %.2f, %.2f, %.2f]",
+         r1, r2, r3, out[0], out[1], out[2], out[3]);
+    if (freeM) freeM(model);
+}
 } // namespace
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -578,6 +766,8 @@ Java_com_ondevice_vqa_LlamaBridge_nativeInit(JNIEnv * env, jclass,
         s->delta_mid = env->GetMethodID(cls, "onDelta", "([B)V");
     }
     LOGI("engine ready ctx=%d threads=%d img_tokens=%d..%d", n_ctx, n_threads, img_min_tokens, img_max_tokens);
+    npu_probe_once();
+    nnapi_probe_once();
     return (jlong) s;
     } catch (const std::exception & e) {
         LOGE("nativeInit 异常: %s", e.what());
