@@ -173,3 +173,16 @@ NNAPI probe: nnapi-reference compute rc=0 2.59ms out=[8.0, 0.0, 0.0, 0.0]
 → int8 LayerNorm/RMSNorm 可在 NPU 上通过 `DEQUANTIZE → fp32(MEAN/SUB/MUL/ADD/SQRT/DIV) → QUANTIZE`
 完整表达；加上 FC/INT8、elementwise、softmax，Transformer 除 attention 的 BATCH_MATMUL 外商用算子齐备。
 
+## 11. 规模化性能对照（2026-12-27 续）
+
+TFLite+NNAPI(NPU) vs XNNPACK(CPU)，int8 FC `2048→32768`（67M MAC，权重 67MB），输出哈希两者一致：
+
+| 形状 | NPU | XNNPACK CPU |
+|---|---|---|
+| B=1（67M MAC） | 4.45 ms | 3.39 ms |
+| B=16（1.07G MAC，prefill 类） | **2.65 ms**（100 次均值） | 3.02 ms（100 次均值） |
+
+- 大 batch 下 NPU 已略快于 XNNPACK；单 token 仍 CPU 略快。
+- NPU 编译（首次 create）约 3.2s/进程；之后 invoke 才计入上表。
+- 脚本：`scripts/npu_probe/build_fc_bench.py`（参数：out 文件 IN OUT B）。
+
