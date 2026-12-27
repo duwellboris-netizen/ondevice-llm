@@ -16,7 +16,7 @@ App 支持两种推理后端，启动时自动选择：
 
 | 项 | 版本 | 说明 |
 |---|---|---|
-| 手机 | Android 8.0+，arm64-v8a | 实测 Honor X60 GT（骁龙 8+ Gen 1 / 12 GB） |
+| 手机 | Android 8.0+，arm64-v8a | 实测 Honor X60 GT（骁龙 8+ Gen 1 / Adreno 730 / 12 GB）、vivo X80（天玑 9000 / Mali-G710 / 12 GB / Android 16） |
 | JDK | 17 | Gradle 需要 |
 | Android SDK | platform 35、build-tools 35.0.0 | |
 | NDK | 27.2.12479018 | 交叉编译 llama.cpp |
@@ -38,6 +38,9 @@ cd ondevice-llm
 # llama.cpp 不随仓库分发（体积大），按固定版本拉取（b12855）
 bash scripts/setup_llama_cpp.sh
 ```
+
+Vulkan 编译用的 `Vulkan-Headers` / `SPIRV-Headers` 由同一脚本按固定 commit 拉取到 `third_party/`；
+`third_party/spirv-prefix`（SPIRV-Headers 的 CMake 安装副本）随仓库提供。
 
 在 `local.properties` 写入 SDK 路径（或直接在 Android Studio 里打开项目）：
 
@@ -72,9 +75,59 @@ gradle :app:assembleDebug
 
 用 Android Studio 打开也一样（Build → Build APK(s)）。
 
+可选构建开关（gradle 属性）：
+
+| 属性 | 默认 | 说明 |
+|---|---|---|
+| `-PvqaBundledLoader=ON` | OFF | 链接随包的 Turnip + 通用 Vulkan loader（**Adreno 老驱动机型需要**；Mali 机型用系统 Vulkan） |
+| `-PvqaKleidiai=ON` | OFF | 启用 KleidiAI 内核（需 32 字节 SVE，实测对天玑 9000 的 Q4_K 无效） |
+| `-PvqaSve=ON` | OFF | ARM SVE/SVE2/bf16 编译（实测天玑 9000 更慢，不推荐） |
+
+> Windows 下若报 `JAVA_HOME is not set`，先设置 `JAVA_HOME`（JDK 17）；
+> 若 shader 生成器配置阶段报找不到 Ninja，把 SDK 的 `cmake/3.22.1/bin`（含 ninja）
+> 和 Mingw 的 gcc 加入 PATH。
+
 > 说明：CMake 里做了两处手机端关键优化，改构建脚本时不要去掉——
 > `-O3`（Debug 变体默认 `-O0`，llama.cpp 会慢几十倍）和
 > `GGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm+fp16`（交叉编译默认只开基线 NEON）。
+
+### Vulkan / Turnip / Mali
+
+运行时按 GPU 自动选择（`llama_bridge.cpp` 的 `is_adreno_gpu()`）：
+
+| GPU | Vulkan loader | 视觉编码器 | 说明 |
+|---|---|---|---|
+| Adreno（如骁龙 8+ Gen 1） | 随 APK 打包的通用 loader + Mesa Turnip（`-PvqaBundledLoader=ON`） | **GPU**（8.1 s → 2.5 s） | 系统 Adreno 驱动只报 Vulkan 1.1，ggml 量化 shader 编不过 |
+| Mali（如天玑 9000 的 Mali-G710） | 系统 `libvulkan.so`（默认构建） | **CPU** | 实测 Mali Vulkan 视觉编码 23–39 s，比 CPU 慢 7 倍；且注册 Vulkan 后 CPU 解码也变慢 |
+
+- 系统 Adreno 驱动（Honor ROM）只报 Vulkan 1.1，ggml 的量化 matmul shader 编译/链接失败
+  （`Failed to link shaders` / `ErrorUnknown`），所以不能用系统 `libvulkan.so`。
+- `app/src/main/jniLibs/arm64-v8a/` 下需要这些文件（构建 APK 时会一起打包）：
+  `libvqa_vulkan.so`（通用 Vulkan loader，SONAME 已改）、`libvulkan_freedreno.so`（Turnip ICD，
+  已 `patchelf --add-needed libturnip_wsi_stub.so`）、`libdrm.so`、`libandroid-shmem.so`、
+  `libzstd.so`、`libc++_shared.so`。
+- `llama_bridge.cpp` 在运行时写 `files/freedreno_icd.json`，用绝对路径把 ICD 报给 loader；
+  `libvqa.so` 静态链接 `libturnip_wsi_stub.so`，补齐 ICD 引用的 Wayland/X11/xshmfence 符号
+  （Android 上永不调用，只为满足 BIND_NOW）。
+- `scripts/setup_llama_cpp.sh` 会自动给 llama.cpp 打 `scripts/patches/llama-b12855-android-vulkan.patch`
+  （Vulkan 1.1 兼容、初始化异常改为日志 + 返回 nullptr，避免抛异常穿透 JNI 导致闪退）。
+- 想彻底关掉 Vulkan：把 `app/src/main/cpp/CMakeLists.txt` 里的
+  `option(VQA_VULKAN ... ON)` 改成 `OFF`，并删掉 `jniLibs` 里的 Turnip 文件。
+
+### 运行时调参（调试属性，重启 App 生效）
+
+用 `adb shell setprop debug.vqa.<name> <value>`，设为空 `''` 或 `0` 恢复默认：
+
+| 属性 | 默认 | 说明 |
+|---|---|---|
+| `vision_gpu` | 按 GPU | `1` 强制视觉编码走 GPU（调试用） |
+| `threads` / `threads_batch` | 4 / 4 | llama 线程数 |
+| `ubatch` / `nbatch` / `ctx` | 256 / 512 / 4096 | context 参数 |
+| `flash` | auto | `0` 关 / `1` 开 Flash Attention |
+| `affinity` | 无 | 绑核，如 `4-7`（大核 4–6=A710、7=X2） |
+| `verbose` | 0 | `1` 时逐 token 打印解码耗时 |
+
+推理期间会暂停 CameraX 预览（释放 cameraHAL 占用的 CPU，实测 TTFT 8.78 → 6.64 s）。
 
 ## 5. 安装与放模型
 
@@ -120,17 +173,42 @@ llama-server -m Qwen2.5-VL-3B-Instruct-Q4_K_M.gguf \
   --image-min-tokens 128 --image-max-tokens 128
 ```
 
-## 7. 实测性能（骁龙 8+ Gen 1，CPU-only 本地引擎）
+## 7. 实测性能
 
-| 图像 token | 图像编码 | 首字 TTFT | 总耗时 |
-|---|---|---|---|
-| 128 | ~8.8 s | ~15 s | ~16 s |
-| 32（App 默认，实际约 24） | ~1.6 s | 3.7–4.3 s | 6.4–7.2 s |
+### Honor X60 GT（骁龙 8+ Gen 1 / Adreno 730，本地引擎，同图第二帧）
 
-- 视觉编码是主要成本，在 CPU 上随图像 token 近似线性（约 60 ms/token）；
-- 文本解码约 120–130 ms/token（约 8 tok/s）；
-- 24 个图像 token 足以描述"钢笔在笔记本上、旁边有杯子"这类内容，读小字再调大；
-- 提高速度的下一步是 Vulkan 后端（Adreno 730），见路线图。
+| 配置 | 图像编码 | 首字 TTFT | 总耗时 | 文本解码 |
+|---|---|---|---|---|
+| 默认：64 token，视觉 GPU + 主模型 CPU | 1.3 s | 4.1 s | 6.0 s | 118 ms/token |
+| 速度优先：32 token | 0.8 s | 2.7 s | 5.5 s | 117 ms/token |
+| 画质优先：128 token，全层 GPU | 2.5 s | 7.1 s | 9.5 s | 105 ms/token |
+| 对照：128 token，视觉 CPU | 8.1 s | 13.3 s | 15.9 s | 119 ms/token |
+
+- 首帧会多约 1–2 s（Vulkan shader pipeline 编译、cache 冷）。
+- 只把视觉编码器放 GPU：主模型小 batch prefill 在 Vulkan 上比 CPU 慢；要切回全层 GPU，
+  把 `llama_bridge.cpp` 的 `load_model(model_path, 0, "CPU", true)` 改成
+  `load_model(model_path, 99, "GPU")`（128 token 下这样更快）。
+- 文本解码约 100–130 ms/token（8–10 tok/s），是端到端的主要成本；每多输出 10 token 约 +1.2 s。
+- 改图像 token 数：`LocalVisionEngine.kt` 的 `imageMinTokens/imageMaxTokens`（32 / 64 / 128）。
+- 投机解码（0.5B draft）已实现但默认关闭：draft 看不到图像，实测接受率仅 5–9%，
+  端到端反而 10.5–12 s。要重测把 `LocalVisionEngine.USE_DRAFT` 改成 `true`，
+  并把 `draft-0.5b.gguf` 放进 `files/models/`。
+
+### vivo X80（天玑 9000 / Mali-G710，本地引擎，全 CPU + 暂停预览）
+
+| 阶段 | 耗时（快态，清后台、屏幕常亮） |
+|---|---|
+| 图像编码（CPU） | 3.0–3.3 s |
+| 图像 token 预填充（54 tok） | 1.4–1.6 s |
+| 文本预填充（15 + 25 tok） | 0.4 + 0.8–1.1 s |
+| prompt eval 合计 | 5.7–6.2 s |
+| 文本解码 | 86–91 ms/tok |
+| **TTFT / 总耗时** | **5.9–6.2 s / 7.0–7.2 s** |
+
+- 视觉编码在 Mali 上走 CPU（GPU 更慢，见上）；暂停预览后比带预览快约 25–40%。
+- 存在解码双峰（86–91 ms/tok ↔ 200–320 ms/tok），慢态时大核被压到 2.4/2.3 GHz 且系统内存吃紧、
+  后台服务活跃；完整排查与结论见 `docs/实测记录-vivo-x80.md`。
+- 编译选项 KleidiAI（`-PvqaKleidiai=ON`）与 SVE（`-PvqaSve=ON`）在 vivo 上实测均无收益或更慢，默认关闭。
 
 ## 8. 常见问题
 

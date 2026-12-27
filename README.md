@@ -6,10 +6,10 @@
 
 | 项 | 配置 |
 |---|---|
-| 手机 | Honor X60 GT，骁龙 8+ Gen 1，Adreno 730，12 GB |
-| 运行时 | App 内嵌 llama.cpp（JNI，CPU 构建）；Termux + llama-server 作为 HTTP 回退 |
+| 手机 | Honor X60 GT，骁龙 8+ Gen 1，Adreno 730，12 GB；vivo X80，天玑 9000，Mali-G710，12 GB，Android 16 |
+| 运行时 | App 内嵌 llama.cpp（JNI，Vulkan：Adreno 用 Turnip / Mali 用系统驱动，失败回退 CPU）；Termux + llama-server 作为 HTTP 回退 |
 | 模型 | Qwen2.5-VL-3B-Instruct Q4_K_M + mmproj Q8_0 |
-| 远程控制 | Windows ↔ ADB + SSH（sshd 监听 8022） |
+| 远程控制 | Windows ↔ ADB（USB）；Honor 另可用 SSH（Termux sshd 8022） |
 
 ## 实验记录
 
@@ -51,18 +51,45 @@
 - 描述"人在做什么/大致环境"时 128 token 已够用，推荐 App 默认；读屏幕小字再切 512。
 - 视觉编码成本与图像 token 近似线性，解码稳定 9.5 tok/s。
 
-**App 内嵌引擎（JNI，CPU-only，图像 32 token ≈ 实际 24）**
+**App 内嵌引擎（JNI，同图第二帧）**
 
-| 指标 | 数值 |
-|---|---|
-| 首字 TTFT | 3.7 – 4.3 s |
-| 总耗时 | 6.4 – 7.2 s |
-| 文本解码 | ~120 ms/token（27 token 输出约 3.2 s） |
-| 图像编码 | 随图像 token 近似线性：32→1.6 s，64→4.3 s，128→8.8 s |
+| 配置 | 图像编码 | prompt eval | TTFT | 总耗时 | 文本解码 |
+|---|---|---|---|---|---|
+| 默认：64 token，视觉 GPU + 主模型 CPU | 1.3 s | 4.1 s | 4.1 s | 6.0 s | 118 ms/token |
+| 速度优先：32 token（同后端） | 0.8 s | 2.7 s | 2.7 s | 5.5 s | 117 ms/token |
+| 画质优先：128 token，全层 GPU | 2.5 s | 7.1 s | 7.1 s | 9.5 s | 105 ms/token |
+| 对照：128 token，视觉 CPU | 8.1 s | 13.3 s | 13.3 s | 15.9 s | 119 ms/token |
 
-- 不依赖 Termux，模型放 `files/models/` 即走本地推理，否则回落 `127.0.0.1:8080`。
-- 24 个图像 token 已能稳定描述"钢笔在笔记本上、旁边有杯子和橡皮"这类场景。
-- 实测踩过的两个坑：Debug 变体默认 `-O0`（慢几十倍，需强制 `-O3`）；交叉编译默认只开基线 NEON（需 `GGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm+fp16`）。
+- 视觉编码放 GPU 收益最大（128 token 时 8.1 s → 2.5 s）；主模型小 batch prefill 在
+  Vulkan 上反而比 CPU 慢，且 `ngl=0` 时 llama 仍会把权重放进 `Vulkan_Host` 缓冲，
+  所以默认只把视觉编码器放 GPU，主模型用 CPU-only 设备列表加载。
+- 文本解码 ~118 ms/token 是主要下限：每多输出 10 个 token 约多 1.2 s。
+- 系统 Adreno 驱动只报 Vulkan 1.1，ggml 量化 matmul shader 编不过；改打包 Mesa Turnip
+  （Vulkan 1.4）+ 通用 loader，并给 ICD 补 Wayland/X11 WSI 桩符号。
+- 不依赖 Termux，模型放 `files/models/` 即走本地推理，否则回落 `127.0.0.1:8080`；Turnip
+  加载失败时自动回退 CPU（视觉编码器同样）。
+- 实测踩过的坑：Debug 变体默认 `-O0`（慢几十倍，需强制 `-O3`）；交叉编译默认只开基线 NEON（需 `GGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm+fp16`）。
+
+**vivo X80（天玑 9000 / Mali-G710，2026-12-26 ~ 27）**
+
+- 系统 Vulkan 可用（Mali-G710 识别为 Vulkan0），但视觉编码 GPU 实测 23–39 s，比 CPU（3–6.6 s）慢 7 倍 → Mali 上视觉编码走 CPU；只有 Adreno（Turnip）才用 GPU。调试开关 `setprop debug.vqa.vision_gpu 1` 可强制。
+- 推理期间暂停 CameraX 预览（释放 cameraHAL 100–200% CPU）：TTFT 8.78 → 6.64 s，总耗时 11.24 → 8.26 s，文本解码 154 → 95 ms/tok。
+- 干净状态（清后台、屏幕常亮）最好成绩：图像编码 3.0–3.3 s，文本解码 **86–91 ms/tok**，TTFT 5.9–6.2 s，总 7.0–7.2 s。
+- 已排除的优化：KleidiAI（Q4_K 内核要求 32 字节 SVE，本机 16 字节）、SVE 编译（反而慢 ~2×）、绑大核 affinity（无效）；均保留为默认关闭的实验开关。
+- 存在解码双峰（86–91 ↔ 200–320 ms/tok）：慢态时大核被压到 2.4/2.3 GHz、系统内存 11/11.4 GB 吃紧、kswapd/system_server 活跃；详见 `docs/实测记录-vivo-x80.md`。
+- 设备选择规则：`is_adreno_gpu()`；默认链接系统 `libvulkan.so`，Adreno 需 `-PvqaBundledLoader=ON`。
+
+**投机解码（Qwen2.5-0.5B-Instruct draft，K=4，贪心验证）**
+
+| 配置 | 接受率 | 总耗时 | 文本解码 |
+|---|---|---|---|
+| 无投机（基线） | — | 6.0–6.6 s（预热帧） | 118 ms/token |
+| 投机，draft 只喂文本 | 4/45（9%） | 10.5 s | 349 ms/token |
+| 投机，draft 补 image_pad 占位对齐位置 | 3/61（5%） | 12.0 s | 386 ms/token |
+
+- 0.5B draft 看不到图像内容，基本猜不中 3B 的图相关贪心输出。
+- CPU 上目标模型 5-token 批量验证只省约 2.6×（311 ms vs 5×118 ms），按实测接受率算，
+  需要接受率 >80% 才能回本；当前是净损失，代码保留为开关（`LocalVisionEngine.USE_DRAFT`），默认关闭。
 
 **稳定性（App 连续 21 次拍照问答，512 图像 token）**
 
@@ -78,8 +105,8 @@
 
 `app/` 是一个最小可用的 Android 应用：
 
-- CameraX 后置相机，启动后自动拍一帧，可点「重拍」
-- 「连续」开关：一帧完成 1.5 s 后自动拍下一帧（128 token 下约 8 s 一帧）
+- CameraX 后置相机，启动后自动拍一帧，可点「重拍」；推理期间暂停预览、结束恢复（省 CPU）
+- 「连续」开关：一帧完成 1.5 s 后自动拍下一帧（默认 64 token 下约 6 s 一帧）
 - 「语音」开关：用系统 TTS（离线中文）朗读最新回答，新回答打断旧的
 - 把 JPEG 缩到最长边 1024；引擎通过 `VisionEngine` 接口抽象，启动时自动选择：
   - **本地**：`files/models/` 下有模型 → 进程内 llama.cpp（JNI，`LlamaBridge` + `LocalVisionEngine`）
@@ -98,11 +125,12 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ## 目录结构
 
 ```
-app/       Android App（Kotlin + CameraX + JNI + llama.cpp/mtmd）
-scripts/   实验脚本（编号 ↔ results 文件名）+ setup_llama_cpp.sh
+app/       Android App（Kotlin + CameraX + JNI + llama.cpp/mtmd）；jniLibs 随包 Turnip/loader
+scripts/   实验脚本（编号 ↔ results 文件名）+ setup_llama_cpp.sh + patches/
 results/   实验原始输出
 assets/    测试素材
-docs/      部署指南与环境记录
+docs/      部署指南（DEPLOY.md）、实测记录（vivo X80）、进展报告与环境记录
+third_party/  构建依赖（llama.cpp / Vulkan-Headers / SPIRV-Headers 由脚本拉取，不随仓库；spirv-prefix 随仓库）
 ```
 
 ## 路线图
@@ -113,7 +141,11 @@ docs/      部署指南与环境记录
 - [x] 连续 20 帧稳定性与热降频基线
 - [x] 连续视觉模式 + 语音播报（系统 TTS）
 - [x] llama.cpp 内嵌 JNI：去掉 Termux 依赖（CPU，TTFT ~3.8 s）
-- [ ] Vulkan 后端（Adreno 730）加速图像编码
+- [x] Vulkan 后端（Adreno 730，Turnip）加速图像编码（128 token 15.9 s → 9.5 s；默认 64 token ~6 s）
+- [x] 投机解码实测（接受率 5–9%，净损失，默认关闭）
+- [x] vivo X80（天玑 9000 / Mali）适配：系统 Vulkan、Mali 视觉编码走 CPU、推理暂停预览（TTFT 8.78 → 5.9–6.2 s）
+- [x] 编译层/调度层排查：KleidiAI、SVE、绑核（均无收益/更慢，保留为开关）
 - [ ] 图像分辨率/回答长度的延迟-画质曲线
 - [ ] 功耗与 30 分钟降频曲线
-- [ ] NPU（QNN）推理引擎接入，与 llama.cpp 共用接口抽象
+- [ ] 解码双峰（系统内存压力 + 后台服务）的规避/验证
+- [ ] NPU 接入：上游 Hexagon 后端需 v73+（Honor HTP v69，PR #34082 未合）；候选 ExecuTorch QNN（SM8450 已验证）或 GenieX，解码预期仅 1.1–1.9×

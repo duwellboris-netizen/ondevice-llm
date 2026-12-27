@@ -1,46 +1,47 @@
 # 项目说明
 
-端侧 LLM 推理实验。手机（Honor X60 GT，骁龙 8+ Gen 1 / Adreno 730 / 12GB）跑 Termux + llama.cpp，
-Windows 通过 ADB + SSH 控制手机，不在这台机器上跑模型。
+端侧多模态 LLM 实验：Android App 内嵌 llama.cpp（JNI）跑 Qwen2.5-VL-3B 做本地视觉问答。
+两台测试机：
 
-## 访问手机：只走 SSH，不要用 adb shell 碰 Termux
+- Honor X60 GT（骁龙 8+ Gen 1 / Adreno 730 / 12 GB）：Adreno + Turnip Vulkan 加速视觉编码（`-PvqaBundledLoader=ON`）
+- vivo X80（V2183A，天玑 9000 / Mali-G710 / 12 GB / Android 16）：系统 Vulkan，视觉编码走 CPU
+
+实测数据与排查记录在 `docs/实测记录-vivo-x80.md`；部署/构建见 `docs/DEPLOY.md`。
+
+## 访问手机
+
+vivo X80（当前主力）：USB adb，直接 `adb shell` / `adb install` / `adb logcat`。
+
+- 屏幕熄灭 vivo 会断 adb：`adb shell "svc power stayon true; settings put system screen_off_timeout 1800000"`
+- adb 偶发 `offline` / 消失：`adb kill-server` 重来，或让用户解锁/重插 USB
+- Git Bash 下 `adb push` 本地路径到 `/sdcard/...`：加 `MSYS_NO_PATHCONV=1`
+- 手机无 root，不要尝试 `su`。模型目录 `/sdcard/Android/data/com.ondevice.vqa/files/models/`
+- 荣耀（Termux/SSH）备用：`ssh -p 8022 -i ~/.ssh/id_ed25519_phone u0_a242@192.168.1.4`（Wi-Fi，需 Termux `sshd` 在跑）
+
+## 构建
 
 ```bash
-adb devices                                              # 应显示 device
-adb forward tcp:8022 tcp:8022                            # 每次 USB 重插/重启后需重做
-ssh -p 8022 -i ~/.ssh/id_ed25519_phone -o IdentitiesOnly=yes -o StrictHostKeyChecking=no u0_a242@localhost "命令"
+export JAVA_HOME='D:\Tools\jdk-17'
+export PATH="/d/Tools/android-sdk/cmake/3.22.1/bin:/d/Programming/MSYS2/MSYS2Install/mingw64/bin:$PATH"
+cmd //c "D:\Tools\gradle\bin\gradle.bat :app:assembleDebug"
 ```
 
-- SSH 用户 `u0_a242`，端口 `8022`，**密钥免密已配好**，不要再设密码/拷密钥。
-- `adb shell` 以 `shell` 用户运行，**读不到** `/data/data/com.termux/`，报 permission denied 是正常的，不是需要 root。
-- 手机**没有 root**，不要尝试 `su`。
+- 默认 `-PvqaKleidiai=OFF -PvqaSve=OFF`（实测对天玑 9000 无收益/更慢，勿开）
+- Adreno 机型构建加 `-PvqaBundledLoader=ON`
+- 改 llama_bridge.cpp 后重新编译约 2–6 分钟；vivo 每次 `adb install` 需用户在手机上确认密码
 
-## 常见故障
+## 运行时调试属性（`adb shell setprop debug.vqa.<name> <v>`，重启 App 生效）
 
-| 现象 | 原因 | 处理 |
-|---|---|---|
-| `Connection refused` (8022) | Termux 应用被系统杀掉后 sshd 停了 | 手机上打开 Termux 执行 `sshd`，或让用户手动执行 |
-| `Permission denied (publickey)` | 用错了用户名或没带 `-i` 密钥 | 用 `u0_a242` + `-i ~/.ssh/id_ed25519_phone` |
-| adb push 路径变成 D:/... | Git Bash 路径转义 | 加 `MSYS_NO_PATHCONV=1` |
-| scp 端口 | 大写 `-P 8022`（ssh 是小写 `-p`） | — |
+`vision_gpu`、`threads`、`threads_batch`、`ubatch`、`nbatch`、`ctx`、`flash`、`affinity`（如 `4-7`，大核 4–7）、`verbose`（逐 token 耗时）。详见 `docs/DEPLOY.md`。
 
-## 手机上的目录
+## 测试注意事项
 
-| 路径 | 内容 |
-|---|---|
-| `~/models/` | qwen2.5 0.5b-q4 / 1.5b-q4 / 1.5b-q8 (gguf) |
-| `~/llama.cpp/build/bin/` | **CPU-only** 编译的 llama-cli / llama-bench 等（无 Vulkan） |
-| `~/llama.cpp/build-vulkan/` | Vulkan 版（未编译或未验证） |
-| `~/bench/` | 实验脚本 |
-| `~/bench/results/` | 实验结果 |
+- 测速前：清后台（微信等）、屏幕常亮、确认 `dumpsys battery` 温度/电量、留意 `top` 里 camerahal/system_server/kswapd
+- App 推理时会暂停相机预览（省 CPU），测量时不要反复杀 App/重启相机（vivo cameraHAL 曾卡死在忙循环）
+- 已排除的方向不要重复尝试：KleidiAI（Q4_K 需 32B SVE，本机 16B）、SVE 编译（慢 ~2×）、绑大核（无效）、
+  Mali 视觉编码 GPU（慢 7×）、投机解码（接受率 5–9%）
+- 解码双峰（86–91 ↔ 200–320 ms/tok）与系统内存压力/后台服务有关，见实测记录
 
 ## 实验脚本约定
 
-- `scripts/NN_名称.sh` ↔ `results/NN_名称.txt`，编号严格对应。
-- 脚本用 `tee -a` 累积到同一个结果文件；支持 `cpu|gpu|all` 模式参数。
-- 推脚本后用 `scp -P 8022 ... .` 把结果拉回本地 `results/`。
-
-## Claude Code 后端
-
-本项目通过 FCC（Free Claude Code）代理使用 OpenRouter 免费模型，配置见 `docs/FCC配置记录.md`。
-`~/.claude/settings.json` 的 `env` 里**不要**加 `ANTHROPIC_*`，否则 `fcc-claude` 拒绝启动。
+- `scripts/NN_名称.sh` ↔ `results/NN_名称.txt`，编号严格对应；一次性调参脚本不要留在仓库根目录
