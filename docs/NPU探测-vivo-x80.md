@@ -216,3 +216,11 @@ TFLite+NNAPI(NPU) vs XNNPACK(CPU)，int8 FC `2048→32768`（67M MAC，权重 67
   权重/激活离群值压缩动态范围；需 per-channel 权重（NNAPI FC 不支持）或 SmoothQuant 类通道缩放/
   多 token 激活校准改善。
 
+## 15. fp16 FC 基准（2026-12-27 续）
+
+`fc16.c`：真实 Wo `[1,896]×[896,896]`，单算子 neuron：
+- fp32：2.65 ms/iter，与参考差 1.0e-7（说明 neuron fp32 FC 本身是精确的）
+- **fp16：0.92 ms/iter（2.9× 快）**，误差 7.6e-5 —— 精度好且比 int8 逐张量方案更稳
+- 意味着 fp16 很可能是 NNAPI/neuron 上单 token 的精度-速度最佳点（权重 2B/参数，3B 全 fp16 ≈ 7.5GB 偏大，
+  可能需 int8+平滑或混合精度）。
+
